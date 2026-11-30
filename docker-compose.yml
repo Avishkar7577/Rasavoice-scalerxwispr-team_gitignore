@@ -1,0 +1,56 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: rasavoice-backend
+    env_file:
+      - .env
+    environment:
+      BACKEND_PORT: 4000
+    ports:
+      - "${BACKEND_PORT:-4000}:4000"
+    restart: unless-stopped
+
+  customer-app:
+    build:
+      context: ./apps/customer
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
+        VITE_WS_URL: ${VITE_WS_URL:-ws://localhost:4000/ws}
+    container_name: rasavoice-customer
+    ports:
+      - "${CUSTOMER_PORT:-3001}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  kitchen-app:
+    build:
+      context: ./apps/kitchen
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
+        VITE_WS_URL: ${VITE_WS_URL:-ws://localhost:4000/ws}
+    container_name: rasavoice-kitchen
+    ports:
+      - "${KITCHEN_PORT:-3002}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  owner-app:
+    build:
+      context: ./apps/owner
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:4000}
+        VITE_WS_URL: ${VITE_WS_URL:-ws://localhost:4000/ws}
+    container_name: rasavoice-owner
+    ports:
+      - "${OWNER_PORT:-3003}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
