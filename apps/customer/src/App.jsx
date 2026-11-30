@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Mic,
-  MicOff,
+  Square,
   Search,
   ShoppingBag,
   Sparkles,
@@ -19,7 +19,6 @@ import {
   Flame,
   Scale,
   AlertTriangle,
-  Volume2,
   QrCode,
   Home,
 } from 'lucide-react';
@@ -35,10 +34,10 @@ const LANG_OPTIONS = [
 ];
 
 const SPICE_BADGE = {
-  none: { label: 'No Spice', color: 'bg-stone-100 text-stone-600' },
-  mild: { label: 'Mild', color: 'bg-emerald-50 text-emerald-700' },
-  medium: { label: 'Medium', color: 'bg-amber-50 text-amber-700' },
-  spicy: { label: 'Spicy', color: 'bg-rose-50 text-rose-700' },
+  none: { label: 'No Spice', color: 'bg-[#EEF1EE] text-[#4A5650]' },
+  mild: { label: 'Mild', color: 'bg-[#DDEEE4] text-[#245540]' },
+  medium: { label: 'Medium', color: 'bg-[#FCEFC9] text-[#B87D0C]' },
+  spicy: { label: 'Spicy', color: 'bg-[#F8DEDA] text-[#9E2A20]' },
 };
 
 function getInitialTable() {
@@ -50,7 +49,7 @@ function getInitialTable() {
 export default function App() {
   const [tableNumber, setTableNumber] = useState(getInitialTable);
   const [lang, setLang] = useState('en');
-  const [activeNav, setActiveNav] = useState('menu'); // menu | orders | bill
+  const [activeNav, setActiveNav] = useState('menu');
   const [menuData, setMenuData] = useState({
     restaurant: { name: 'Rasa & Spice', tagline: 'Voice-First Dining', city: 'Pune', gst_rate: 0.05 },
     categories: [],
@@ -90,7 +89,7 @@ export default function App() {
 
   const showToast = useCallback((msg, tone = 'info') => {
     setToast({ msg, tone });
-    setTimeout(() => setToast(null), 3500);
+    setTimeout(() => setToast(null), 3200);
   }, []);
 
   const dishDisplayName = useCallback(
@@ -142,7 +141,7 @@ export default function App() {
           if (Number(msg.payload?.table_number) === Number(tableNumber)) {
             fetchMenuAndState();
             if (msg.type === 'ORDER_STATUS_UPDATED') {
-              showToast(`Order ${msg.payload.id}: ${msg.payload.status.toUpperCase()}`, 'success');
+              showToast(`Order ${msg.payload.status.toUpperCase()}!`, 'success');
             }
           }
         } else if (msg.type === 'CLARIFICATION_REQUESTED') {
@@ -251,7 +250,7 @@ export default function App() {
         setCartOpen(false);
         setActiveNav('orders');
         fetchMenuAndState();
-        showToast(`Order ${payload.order?.id || ''} sent!`, 'success');
+        showToast(`Order sent to kitchen!`, 'success');
       } else if (action === 'SHOW_ORDER_STATUS') {
         fetchMenuAndState();
         setActiveNav('orders');
@@ -272,7 +271,6 @@ export default function App() {
     onUiAction: handleVoiceUiAction,
   });
 
-  // Keep backend session cart synced in memory for voice place_order
   useEffect(() => {
     live.syncCart(
       cart.map((c) => ({
@@ -350,7 +348,7 @@ export default function App() {
       setShortageAlert(null);
       setActiveNav('orders');
       await fetchMenuAndState();
-      showToast(`Order ${data.id} sent to kitchen!`, 'success');
+      showToast(`Order sent to kitchen!`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -469,145 +467,114 @@ export default function App() {
     return Math.min(billData.balance_due, Math.max(0, Number(customPayAmount || 0)));
   }, [billData, splitMode, splitCount, selectedBillLines, allBillLines, customPayAmount]);
 
-  const isVoiceActive = live.status === 'listening' || live.status === 'speaking';
+  const isVoiceActive = live.status === 'listening' || live.status === 'speaking' || live.status === 'connecting';
 
   return (
-    <div className="min-h-screen bg-stone-200/70 flex justify-center">
-      <div className="w-full max-w-md min-h-screen bg-[#FAF7F2] shadow-2xl relative flex flex-col pb-32">
-        {/* Toast */}
+    <div className="min-h-screen bg-[#DDE2DE] flex justify-center">
+      <div className="w-full max-w-md min-h-screen bg-[#F7F8F6] shadow-2xl relative flex flex-col pb-24">
         {toast && (
           <div
-            className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-full shadow-lg text-xs font-bold flex items-center gap-2 ${
+            className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full shadow-lg text-xs font-bold flex items-center gap-1.5 ${
               toast.tone === 'error'
-                ? 'bg-rose-600 text-white'
+                ? 'bg-[#C2372B] text-white'
                 : toast.tone === 'warning'
-                ? 'bg-amber-400 text-stone-950'
-                : 'bg-stone-900 text-white'
+                ? 'bg-[#E3A01B] text-[#1B2420]'
+                : 'bg-[#1B2420] text-white'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#E3A01B]" />
             <span>{toast.msg}</span>
           </div>
         )}
 
-        {/* Compact Mobile Top Header */}
-        <header className="sticky top-0 z-30 bg-[#FAF7F2]/95 backdrop-blur-md border-b border-stone-200/80 px-4 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#C2410C] to-[#EA580C] text-white flex items-center justify-center font-display text-lg font-bold shrink-0">
-                R
-              </div>
-              <div className="min-w-0">
-                <h1 className="font-display text-base font-bold text-stone-900 truncate">
-                  {menuData.restaurant?.name || 'Rasa & Spice'}
-                </h1>
-                <div className="flex items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#C2410C]">
-                    <QrCode className="w-3 h-3" /> Table {tableNumber}
-                  </span>
-                  <select
-                    value={tableNumber}
-                    onChange={(e) => setTableNumber(Number(e.target.value))}
-                    className="text-[10px] bg-stone-100 rounded-md px-1 py-0.5 text-stone-600"
-                    aria-label="Table"
-                  >
-                    {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                      <option key={n} value={n}>T{n}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+        {/* Kokum & Linen Top Mobile Bar */}
+        <header className="sticky top-0 z-30 bg-[#F7F8F6]/95 backdrop-blur-md border-b border-[#DDE2DE] px-4 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-full bg-[#7A1E48] text-white flex items-center justify-center font-display text-lg font-bold shadow-sm shrink-0">
+              R
             </div>
-
-            <div className="inline-flex bg-white border border-stone-200 rounded-xl p-0.5 shrink-0">
-              {LANG_OPTIONS.map((l) => (
-                <button
-                  key={l.code}
-                  onClick={() => setLang(l.code)}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold ${
-                    lang === l.code ? 'bg-stone-900 text-white' : 'text-stone-600'
-                  }`}
+            <div className="min-w-0">
+              <h1 className="font-display text-base font-bold text-[#1B2420] truncate leading-tight">
+                {menuData.restaurant?.name || 'Rasa & Spice'}
+              </h1>
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#7A1E48]">
+                  <QrCode className="w-3 h-3" /> Table {tableNumber}
+                </span>
+                <select
+                  value={tableNumber}
+                  onChange={(e) => setTableNumber(Number(e.target.value))}
+                  className="text-[10px] bg-white border border-[#DDE2DE] rounded px-1 py-0.5 text-[#33403A]"
+                  aria-label="Table"
                 >
-                  {l.label}
-                </button>
-              ))}
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                    <option key={n} value={n}>T{n}</option>
+                  ))}
+                </select>
+              </div>
             </div>
+          </div>
+
+          <div className="inline-flex bg-white border border-[#C3CBC5] rounded-full p-0.5 shrink-0">
+            {LANG_OPTIONS.map((l) => (
+              <button
+                key={l.code}
+                onClick={() => setLang(l.code)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition ${
+                  lang === l.code ? 'bg-[#7A1E48] text-white' : 'text-[#4A5650]'
+                }`}
+              >
+                {l.label}
+              </button>
+            ))}
           </div>
         </header>
 
-        {/* Compact Voice-Only Waiter Hero (No Conversation Chat Log) */}
-        <div className="px-4 pt-3">
-          <div className="rounded-3xl bg-gradient-to-br from-[#1C1917] to-[#431407] text-white p-4 shadow-lg flex items-center justify-between gap-3">
-            <div className="space-y-1 min-w-0">
-              <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                <Volume2 className="w-3.5 h-3.5" />
-                <span>Gemini Live Waiter</span>
-              </div>
-              <p className="font-display text-base font-bold leading-snug">
-                {live.status === 'speaking'
-                  ? 'Rasa is speaking…'
-                  : live.status === 'listening'
-                  ? 'Listening — speak naturally'
-                  : live.status === 'connecting'
-                  ? 'Connecting voice…'
-                  : 'Order in Marathi, हिंदी or English'}
-              </p>
-              {/* Pure visual soundbars (no conversation text) */}
-              <div className="flex items-center gap-1 h-3 pt-1">
-                {[0.4, 0.9, 0.6, 1, 0.7, 0.5, 0.8].map((m, idx) => (
-                  <span
-                    key={idx}
-                    className={`w-1 rounded-full transition-all duration-150 ${
-                      isVoiceActive ? 'bg-amber-400' : 'bg-white/20'
-                    }`}
-                    style={{
-                      height: isVoiceActive
-                        ? `${Math.max(4, Math.round((live.status === 'speaking' ? 0.7 : live.micLevel + 0.25) * m * 14))}px`
-                        : '4px',
-                    }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            <div className="relative shrink-0">
-              {isVoiceActive && (
-                <span className="absolute inset-0 rounded-2xl bg-amber-400/40 animate-pulse-ring" />
-              )}
-              <button
-                onClick={() => (isVoiceActive ? live.stop() : live.start({ withMic: true }))}
-                className={`relative z-10 px-4 py-3 rounded-2xl font-extrabold text-xs flex items-center gap-2 shadow-xl cursor-pointer ${
-                  isVoiceActive
-                    ? 'bg-emerald-400 text-stone-950'
-                    : live.status === 'connecting'
-                    ? 'bg-amber-300 text-stone-950'
-                    : 'bg-gradient-to-r from-[#EA580C] to-[#F59E0B] text-white'
-                }`}
-              >
-                {isVoiceActive ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                <span>{isVoiceActive ? 'Stop' : 'Start Order'}</span>
-              </button>
-            </div>
+        {/* Haldi Concentric Voice Mic Hero (Pure Voice, Zero Chat Transcript) */}
+        <section className="px-4 pt-4 pb-2 flex flex-col items-center text-center">
+          <div className="relative grid place-items-center h-28 w-28">
+            <div
+              className="mic-rings pointer-events-none absolute inset-0"
+              data-active={isVoiceActive}
+              style={{ '--lvl': live.status === 'speaking' ? 0.65 : live.micLevel }}
+            />
+            <button
+              onClick={() => (isVoiceActive ? live.stop() : live.start({ withMic: true }))}
+              aria-label={isVoiceActive ? 'Stop voice waiter' : 'Start Order'}
+              className={`relative z-10 grid place-items-center h-20 w-20 rounded-full text-[#3A0C22] shadow-[0_10px_28px_-8px_rgba(122,30,72,0.55)] transition-transform active:scale-95 cursor-pointer ${
+                isVoiceActive ? 'bg-[#EBB232] scale-105' : 'bg-[#E3A01B] hover:bg-[#EBB232]'
+              }`}
+            >
+              {isVoiceActive ? <Square className="w-7 h-7" fill="currentColor" /> : <Mic className="w-8 h-8" strokeWidth={2.2} />}
+            </button>
           </div>
-
+          <p className="font-display text-sm font-bold text-[#1B2420] mt-1">
+            {live.status === 'connecting'
+              ? 'Connecting Rasa…'
+              : live.status === 'speaking'
+              ? 'Rasa is speaking…'
+              : live.status === 'listening'
+              ? 'Listening — speak in Marathi, हिंदी or English'
+              : 'Tap Mic to Start Order'}
+          </p>
           {live.errorMsg && (
-            <div className="mt-2 text-[11px] bg-rose-50 border border-rose-200 text-rose-800 rounded-xl px-3 py-2 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <div className="mt-2 w-full text-[11px] bg-[#F8DEDA] border border-[#C2372B]/30 text-[#9E2A20] rounded-xl px-3 py-2 flex items-center gap-2 text-left">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{live.errorMsg}</span>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* Kitchen Clarification Alert */}
+        {/* Kitchen Clarification Banner */}
         {openClarifications.length > 0 && (
-          <div className="mx-4 mt-3 bg-amber-50 border border-amber-300 rounded-2xl p-3 space-y-2">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
-              <MessageSquareWarning className="w-4 h-4 text-amber-600" />
+          <div className="mx-4 mt-2 bg-[#FCEFC9] border border-[#E3A01B] rounded-2xl p-3 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-[#3A0C22]">
+              <MessageSquareWarning className="w-4 h-4 text-[#7A1E48]" />
               <span>Kitchen Question</span>
             </div>
             {openClarifications.map((c) => (
               <div key={c.id} className="space-y-2">
-                <p className="text-xs font-semibold text-stone-900">
+                <p className="text-xs font-semibold text-[#1B2420]">
                   {lang === 'mr' ? c.question_mr : lang === 'hi' ? c.question_hi : c.question_en}
                 </p>
                 <div className="flex gap-2">
@@ -615,11 +582,11 @@ export default function App() {
                     value={clarifyReply[c.id] || ''}
                     onChange={(e) => setClarifyReply((p) => ({ ...p, [c.id]: e.target.value }))}
                     placeholder="Reply..."
-                    className="flex-1 px-3 py-1.5 text-xs bg-white border border-amber-200 rounded-xl"
+                    className="flex-1 px-3 py-1.5 text-xs bg-white border border-[#E3A01B] rounded-xl"
                   />
                   <button
                     onClick={() => sendClarificationReply(c.id)}
-                    className="px-3 py-1.5 rounded-xl bg-[#C2410C] text-white text-xs font-bold"
+                    className="px-3 py-1.5 rounded-xl bg-[#7A1E48] text-white text-xs font-bold"
                   >
                     Send
                   </button>
@@ -631,33 +598,33 @@ export default function App() {
 
         {/* TAB: MENU */}
         {activeNav === 'menu' && (
-          <main className="px-4 pt-3 space-y-3">
-            {/* Inline Live Editable Cart on Home Page once customer starts ordering */}
+          <main className="px-4 pt-2 space-y-3">
+            {/* Inline Live Editable Cart directly on Home Screen */}
             {cart.length > 0 && (
-              <section className="bg-white border-2 border-[#EA580C]/30 rounded-2xl p-3 shadow-sm space-y-2.5">
+              <section className="bg-white border-2 border-[#7A1E48] rounded-2xl p-3 shadow-sm space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-[#C2410C] text-white flex items-center justify-center">
+                    <span className="w-6 h-6 rounded-full bg-[#7A1E48] text-white flex items-center justify-center">
                       <ShoppingBag className="w-3.5 h-3.5" />
                     </span>
-                    <span className="font-display text-sm font-bold text-stone-900">
-                      Your Order ({cartCount})
+                    <span className="font-display text-sm font-bold text-[#1B2420]">
+                      Your Table Cart ({cartCount})
                     </span>
                   </div>
-                  <span className="text-sm font-extrabold text-[#C2410C]">₹{cartTotal.toFixed(0)}</span>
+                  <span className="text-sm font-extrabold text-[#7A1E48]">₹{cartTotal.toFixed(0)}</span>
                 </div>
 
                 {shortageAlert && (
-                  <div className="bg-rose-50 border border-rose-300 rounded-xl p-2.5 space-y-1.5 text-[11px]">
+                  <div className="bg-[#F8DEDA] border border-[#C2372B] rounded-xl p-2.5 space-y-1.5 text-[11px]">
                     {shortageAlert.shortages?.map((s) => (
-                      <p key={s.dish_id} className="text-rose-800 font-semibold">
+                      <p key={s.dish_id} className="text-[#9E2A20] font-semibold">
                         Only <strong>{s.available_qty}</strong> of {s.dish_name} left (requested {s.requested_qty}).
                       </p>
                     ))}
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         onClick={acceptShortageAvailableQty}
-                        className="px-2.5 py-1 rounded-lg bg-rose-700 text-white font-bold text-[10px]"
+                        className="px-2.5 py-1 rounded-lg bg-[#C2372B] text-white font-bold text-[10px]"
                       >
                         Order Available Only
                       </button>
@@ -669,7 +636,7 @@ export default function App() {
                             if (fullAlt) addItemToCart(fullAlt, 1);
                             setShortageAlert(null);
                           }}
-                          className="px-2 py-1 rounded-lg bg-white border border-rose-200 text-[10px] font-semibold"
+                          className="px-2 py-1 rounded-lg bg-white border border-[#C2372B]/30 text-[10px] font-semibold"
                         >
                           + {alt.name} (₹{alt.price})
                         </button>
@@ -680,21 +647,21 @@ export default function App() {
 
                 <div className="space-y-1.5 max-h-48 overflow-y-auto">
                   {cart.map((line) => (
-                    <div key={line.line_id} className="flex items-center justify-between gap-2 bg-stone-50 rounded-xl px-2.5 py-2">
+                    <div key={line.line_id} className="flex items-center justify-between gap-2 bg-[#F7F8F6] rounded-xl px-2.5 py-2">
                       <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-stone-900 truncate">{dishDisplayName(line)}</p>
+                        <p className="text-xs font-bold text-[#1B2420] truncate">{dishDisplayName(line)}</p>
                         {line.customizations?.length > 0 && (
-                          <p className="text-[10px] text-[#C2410C] truncate">
+                          <p className="text-[10px] text-[#7A1E48] truncate">
                             {line.customizations.map((c) => c.label).join(' • ')}
                           </p>
                         )}
                         {line.special_instructions && (
-                          <p className="text-[10px] text-stone-500 italic truncate">“{line.special_instructions}”</p>
+                          <p className="text-[10px] text-[#4A5650] italic truncate">“{line.special_instructions}”</p>
                         )}
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
-                        <div className="inline-flex items-center gap-1.5 bg-white border border-stone-200 rounded-lg px-1.5 py-0.5">
+                        <div className="inline-flex items-center gap-1.5 bg-white border border-[#C3CBC5] rounded-full px-1.5 py-0.5">
                           <button
                             onClick={() =>
                               setCart((p) =>
@@ -720,7 +687,7 @@ export default function App() {
                         <span className="text-xs font-bold w-10 text-right">₹{line.unit_price * line.quantity}</span>
                         <button
                           onClick={() => setCart((p) => p.filter((c) => c.line_id !== line.line_id))}
-                          className="text-stone-400 hover:text-rose-600"
+                          className="text-[#7D8A82] hover:text-[#C2372B]"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -732,15 +699,15 @@ export default function App() {
                 <button
                   disabled={placingOrder}
                   onClick={() => placeCartOrder()}
-                  className="w-full py-2.5 rounded-xl bg-[#C2410C] hover:bg-[#9A3412] text-white font-bold text-xs shadow-sm disabled:opacity-50"
+                  className="w-full py-2.5 rounded-full bg-[#7A1E48] hover:bg-[#5E1638] text-white font-bold text-xs shadow-sm disabled:opacity-50"
                 >
                   {placingOrder ? 'Sending to Kitchen…' : `Confirm Order • ₹${cartTotal.toFixed(0)} (incl. GST)`}
                 </button>
               </section>
             )}
 
-            {/* Quick Table Assistance Horizontal Pills */}
-            <div className="flex gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+            {/* Quick Table Assistance Pills */}
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5">
               {[
                 { type: 'water', label: 'Water', icon: Droplets },
                 { type: 'plates', label: 'Plates', icon: Utensils },
@@ -752,37 +719,37 @@ export default function App() {
                   <button
                     key={svc.type}
                     onClick={() => sendServiceRequest(svc.type, `Table ${tableNumber} needs ${svc.label}`)}
-                    className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white border border-stone-200 text-[11px] font-semibold text-stone-700"
+                    className="shrink-0 inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white border border-[#C3CBC5] text-[11px] font-semibold text-[#33403A]"
                   >
-                    <Icon className="w-3 h-3 text-[#C2410C]" />
+                    <Icon className="w-3 h-3 text-[#7A1E48]" />
                     {svc.label}
                   </button>
                 );
               })}
             </div>
 
-            {/* Voice-Triggered Recommendation Strip */}
+            {/* Recommendation Spotlight */}
             {recommendationBox && (
-              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3 space-y-2">
+              <div className="bg-[#FCEFC9]/70 border border-[#E3A01B] rounded-2xl p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-stone-900 flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5 text-[#C2410C]" /> Recommended for You
+                  <span className="text-xs font-bold text-[#3A0C22] flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-[#7A1E48]" /> Rasa Recommends
                   </span>
                   <button onClick={() => setRecommendationBox(null)}>
-                    <X className="w-4 h-4 text-stone-500" />
+                    <X className="w-4 h-4 text-[#4A5650]" />
                   </button>
                 </div>
-                <p className="text-[11px] text-stone-600">{recommendationBox.reason}</p>
+                <p className="text-[11px] text-[#33403A]">{recommendationBox.reason}</p>
                 <div className="flex gap-2 overflow-x-auto pb-1">
                   {recommendationBox.dishes.map((d) => (
-                    <div key={d.id} className="shrink-0 w-36 bg-white rounded-xl p-2 border border-amber-200 space-y-1">
+                    <div key={d.id} className="shrink-0 w-36 bg-white rounded-xl p-2 border border-[#E3A01B]/60 space-y-1">
                       <img src={`${API_BASE}${d.image_url}`} alt={d.name} className="w-full h-16 rounded-lg object-cover" />
                       <p className="text-[11px] font-bold truncate">{dishDisplayName(d)}</p>
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-extrabold text-[#C2410C]">₹{d.price}</span>
+                        <span className="text-[11px] font-extrabold text-[#7A1E48]">₹{d.price}</span>
                         <button
                           onClick={() => addItemToCart(d, 1)}
-                          className="px-2 py-0.5 rounded-md bg-[#C2410C] text-white text-[10px] font-bold"
+                          className="px-2 py-0.5 rounded-full bg-[#7A1E48] text-white text-[10px] font-bold"
                         >
                           + Add
                         </button>
@@ -793,24 +760,24 @@ export default function App() {
               </div>
             )}
 
-            {/* Search + Veg Toggle */}
+            {/* Search + Veg */}
             <div className="flex gap-2">
               <div className="relative flex-1">
-                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-[#7D8A82] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search dishes..."
-                  className="w-full pl-9 pr-3 py-2 bg-white border border-stone-200 rounded-xl text-xs"
+                  placeholder="Search Misal, Chai, Bhakri…"
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-[#C3CBC5] rounded-full text-xs"
                 />
               </div>
               <button
                 onClick={() => setVegOnly((v) => !v)}
-                className={`px-3 py-2 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 ${
-                  vegOnly ? 'bg-emerald-700 text-white border-emerald-700' : 'bg-white text-stone-700 border-stone-200'
+                className={`px-3.5 py-2 rounded-full border text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 ${
+                  vegOnly ? 'bg-[#2F6B4F] text-white border-[#2F6B4F]' : 'bg-white text-[#33403A] border-[#C3CBC5]'
                 }`}
               >
-                <span className={`w-2 h-2 rounded-full ${vegOnly ? 'bg-white' : 'bg-emerald-600'}`} />
+                <span className={`w-2 h-2 rounded-full ${vegOnly ? 'bg-white' : 'bg-[#2F6B4F]'}`} />
                 Veg
               </button>
             </div>
@@ -819,8 +786,8 @@ export default function App() {
             <div className="flex gap-1.5 overflow-x-auto pb-1">
               <button
                 onClick={() => setSelectedCategory('all')}
-                className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold ${
-                  selectedCategory === 'all' ? 'bg-stone-900 text-white' : 'bg-white text-stone-600 border border-stone-200'
+                className={`shrink-0 px-3 py-1 rounded-full text-[11px] font-bold ${
+                  selectedCategory === 'all' ? 'bg-[#1B2420] text-white' : 'bg-white text-[#4A5650] border border-[#C3CBC5]'
                 }`}
               >
                 All
@@ -829,8 +796,8 @@ export default function App() {
                 <button
                   key={cat.id}
                   onClick={() => setSelectedCategory(cat.id)}
-                  className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold ${
-                    selectedCategory === cat.id ? 'bg-[#C2410C] text-white' : 'bg-white text-stone-600 border border-stone-200'
+                  className={`shrink-0 px-3 py-1 rounded-full text-[11px] font-bold ${
+                    selectedCategory === cat.id ? 'bg-[#7A1E48] text-white' : 'bg-white text-[#4A5650] border border-[#C3CBC5]'
                   }`}
                 >
                   {lang === 'mr' ? cat.name_mr : lang === 'hi' ? cat.name_hi : cat.name}
@@ -838,7 +805,7 @@ export default function App() {
               ))}
             </div>
 
-            {/* Compact 2-Column Mobile Dish Tiles ("Small Dialogues") */}
+            {/* Compact 2-Column Small Dish Tiles */}
             <div className="grid grid-cols-2 gap-2.5">
               {filteredItems.map((dish) => {
                 const soldOut = !dish.available || dish.stock <= 0;
@@ -848,24 +815,24 @@ export default function App() {
                 return (
                   <article
                     key={dish.id}
-                    className={`bg-white rounded-2xl border border-stone-200/80 overflow-hidden shadow-xs flex flex-col ${
+                    className={`bg-white rounded-2xl border border-[#DDE2DE] overflow-hidden shadow-xs flex flex-col ${
                       soldOut ? 'opacity-65' : ''
                     }`}
                   >
                     <div
                       onClick={() => openDishModal(dish)}
-                      className="relative h-24 overflow-hidden bg-stone-100 cursor-pointer"
+                      className="relative h-24 overflow-hidden bg-[#EEF1EE] cursor-pointer"
                     >
                       <img src={`${API_BASE}${dish.image_url}`} alt={dish.name} className="w-full h-full object-cover" />
                       <span className="absolute top-1.5 left-1.5 w-4 h-4 rounded bg-white/95 flex items-center justify-center shadow-xs">
-                        <span className={`w-2 h-2 rounded-full ${dish.is_veg ? 'bg-emerald-600' : 'bg-rose-600'}`} />
+                        <span className={`w-2 h-2 rounded-full ${dish.is_veg ? 'bg-[#2F6B4F]' : 'bg-[#C2372B]'}`} />
                       </span>
                       {soldOut ? (
-                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-[#C2372B] text-white text-[9px] font-bold">
                           Out
                         </span>
                       ) : lowStock ? (
-                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-amber-400 text-stone-950 text-[9px] font-extrabold">
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-[#E3A01B] text-[#1B2420] text-[9px] font-extrabold">
                           {dish.stock} left
                         </span>
                       ) : null}
@@ -873,20 +840,20 @@ export default function App() {
 
                     <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
                       <div onClick={() => openDishModal(dish)} className="cursor-pointer space-y-1">
-                        <h3 className="font-display text-xs font-bold text-stone-900 leading-tight line-clamp-2">
+                        <h3 className="font-display text-xs font-bold text-[#1B2420] leading-tight line-clamp-2">
                           {dishDisplayName(dish)}
                         </h3>
-                        <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${spice.color}`}>
+                        <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-bold ${spice.color}`}>
                           <Flame className="w-2.5 h-2.5" /> {spice.label}
                         </span>
                       </div>
 
-                      <div className="flex items-center justify-between pt-1 border-t border-stone-100">
-                        <span className="text-xs font-extrabold text-stone-900">₹{dish.price}</span>
+                      <div className="flex items-center justify-between pt-1 border-t border-[#EEF1EE]">
+                        <span className="text-xs font-extrabold text-[#1B2420]">₹{dish.price}</span>
                         <button
                           disabled={soldOut}
                           onClick={() => addItemToCart(dish, 1)}
-                          className="px-2.5 py-1 rounded-lg bg-[#C2410C] text-white text-[10px] font-bold disabled:opacity-40 inline-flex items-center gap-0.5"
+                          className="px-2.5 py-1 rounded-full bg-[#7A1E48] text-white text-[10px] font-bold disabled:opacity-40 inline-flex items-center gap-0.5"
                         >
                           <Plus className="w-3 h-3" /> Add
                         </button>
@@ -901,30 +868,30 @@ export default function App() {
 
         {/* TAB: ORDERS */}
         {activeNav === 'orders' && (
-          <main className="px-4 pt-4 space-y-3">
-            <h2 className="font-display text-lg font-bold">Table {tableNumber} Orders</h2>
+          <main className="px-4 pt-3 space-y-3">
+            <h2 className="font-display text-lg font-bold">From the Kitchen</h2>
             {orders.length === 0 ? (
-              <div className="bg-white rounded-2xl p-8 text-center text-xs text-stone-400 border border-stone-200">
-                No orders yet. Tap Start Order or add dishes from the menu.
+              <div className="bg-white rounded-2xl p-8 text-center text-xs text-[#7D8A82] border border-[#DDE2DE]">
+                No orders yet. Tap the Haldi mic or add dishes from the menu.
               </div>
             ) : (
               orders.map((ord) => (
-                <div key={ord.id} className="bg-white border border-stone-200 rounded-2xl p-4 space-y-2">
+                <div key={ord.id} className="bg-white border border-[#DDE2DE] rounded-2xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-xs">{ord.id}</span>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                         ord.status === 'ready'
-                          ? 'bg-emerald-100 text-emerald-800'
+                          ? 'bg-[#DDEEE4] text-[#245540]'
                           : ord.status === 'preparing'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-sky-100 text-sky-800'
+                          ? 'bg-[#FCEFC9] text-[#B87D0C]'
+                          : 'bg-[#FBEFF4] text-[#7A1E48]'
                       }`}
                     >
                       {ord.status}
                     </span>
                   </div>
-                  <div className="space-y-1 text-xs text-stone-700">
+                  <div className="space-y-1 text-xs text-[#33403A]">
                     {ord.items.map((it, idx) => (
                       <div key={idx} className="flex justify-between">
                         <span>{it.quantity} × {dishDisplayName(it)}</span>
@@ -932,7 +899,7 @@ export default function App() {
                       </div>
                     ))}
                   </div>
-                  <div className="pt-2 border-t border-stone-100 flex justify-between text-xs font-extrabold">
+                  <div className="pt-2 border-t border-[#EEF1EE] flex justify-between text-xs font-extrabold">
                     <span>Total (incl. GST)</span>
                     <span>₹{ord.total}</span>
                   </div>
@@ -944,37 +911,37 @@ export default function App() {
 
         {/* TAB: BILL */}
         {activeNav === 'bill' && (
-          <main className="px-4 pt-4 space-y-4">
+          <main className="px-4 pt-3 space-y-4">
             <h2 className="font-display text-lg font-bold">Table {tableNumber} Bill</h2>
             {!billData ? (
-              <div className="bg-white rounded-2xl p-6 text-center text-xs text-stone-400">Loading bill…</div>
+              <div className="bg-white rounded-2xl p-6 text-center text-xs text-[#7D8A82]">Loading bill…</div>
             ) : (
               <>
-                <div className="bg-white rounded-2xl p-4 border border-stone-200 space-y-2 text-xs">
-                  <div className="flex justify-between text-stone-600">
+                <div className="bg-white rounded-2xl p-4 border border-[#DDE2DE] space-y-2 text-xs">
+                  <div className="flex justify-between text-[#4A5650]">
                     <span>Subtotal</span>
                     <span>₹{billData.subtotal.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between text-stone-600">
+                  <div className="flex justify-between text-[#4A5650]">
                     <span>GST (5%)</span>
                     <span>₹{billData.gst_amount.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between font-bold text-stone-900">
+                  <div className="flex justify-between font-bold text-[#1B2420]">
                     <span>Grand Total</span>
                     <span>₹{billData.grand_total.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between text-emerald-700 font-semibold">
+                  <div className="flex justify-between text-[#2F6B4F] font-semibold">
                     <span>Paid</span>
                     <span>- ₹{billData.paid_amount.toFixed(2)}</span>
                   </div>
-                  <div className="flex justify-between text-base font-extrabold text-[#C2410C] pt-2 border-t border-stone-100">
+                  <div className="flex justify-between text-base font-extrabold text-[#7A1E48] pt-2 border-t border-[#EEF1EE]">
                     <span>Balance Due</span>
                     <span>₹{billData.balance_due.toFixed(2)}</span>
                   </div>
                 </div>
 
                 {billData.balance_due > 0 ? (
-                  <div className="bg-white rounded-2xl p-4 border border-stone-200 space-y-3">
+                  <div className="bg-white rounded-2xl p-4 border border-[#DDE2DE] space-y-3">
                     <div className="grid grid-cols-2 gap-1.5">
                       {[
                         { id: 'full', label: 'Full Bill' },
@@ -985,8 +952,8 @@ export default function App() {
                         <button
                           key={m.id}
                           onClick={() => setSplitMode(m.id)}
-                          className={`py-2 rounded-xl text-xs font-bold border ${
-                            splitMode === m.id ? 'bg-stone-900 text-white border-stone-900' : 'border-stone-200 text-stone-700'
+                          className={`py-2 rounded-full text-xs font-bold border ${
+                            splitMode === m.id ? 'bg-[#1B2420] text-white border-[#1B2420]' : 'border-[#C3CBC5] text-[#33403A]'
                           }`}
                         >
                           {m.label}
@@ -1052,8 +1019,8 @@ export default function App() {
                         <button
                           key={pm}
                           onClick={() => setPayMethod(pm)}
-                          className={`flex-1 py-1.5 rounded-lg text-xs font-bold uppercase border ${
-                            payMethod === pm ? 'bg-[#C2410C] text-white border-[#C2410C]' : 'border-stone-200'
+                          className={`flex-1 py-1.5 rounded-full text-xs font-bold uppercase border ${
+                            payMethod === pm ? 'bg-[#7A1E48] text-white border-[#7A1E48]' : 'border-[#C3CBC5]'
                           }`}
                         >
                           {pm}
@@ -1064,21 +1031,21 @@ export default function App() {
                     {payMethod === 'upi' && billData.upi_qr && (
                       <div className="flex flex-col items-center py-2">
                         <img src={billData.upi_qr} alt="UPI QR" className="w-32 h-32 rounded-xl border p-1 bg-white" />
-                        <span className="text-[10px] text-stone-500 mt-1">Scan to pay via UPI</span>
+                        <span className="text-[10px] text-[#4A5650] mt-1">Scan to pay via UPI</span>
                       </div>
                     )}
 
                     <button
                       onClick={() => submitPayment(computedPayAmount)}
                       disabled={computedPayAmount <= 0}
-                      className="w-full py-3 rounded-xl bg-emerald-600 text-white font-bold text-xs disabled:opacity-40"
+                      className="w-full py-3 rounded-full bg-[#2F6B4F] text-white font-bold text-xs disabled:opacity-40"
                     >
                       Pay ₹{computedPayAmount.toFixed(2)}
                     </button>
                   </div>
                 ) : (
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center gap-2 text-emerald-900 text-xs font-bold">
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                  <div className="bg-[#DDEEE4] border border-[#2F6B4F]/30 rounded-2xl p-4 flex items-center gap-2 text-[#245540] text-xs font-bold">
+                    <CheckCircle2 className="w-5 h-5" />
                     Bill fully settled! Thank you for dining with us.
                   </div>
                 )}
@@ -1087,26 +1054,25 @@ export default function App() {
           </main>
         )}
 
-        {/* Floating Cart Pill Above Bottom Nav when browsing Orders/Bill */}
         {cartCount > 0 && activeNav !== 'menu' && (
           <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-[420px]">
             <button
               onClick={() => setCartOpen(true)}
-              className="w-full bg-stone-900 text-white rounded-2xl px-4 py-3 shadow-2xl flex items-center justify-between"
+              className="w-full bg-[#1B2420] text-white rounded-full px-4 py-3 shadow-2xl flex items-center justify-between"
             >
               <div className="flex items-center gap-2.5">
-                <span className="w-8 h-8 rounded-xl bg-[#EA580C] flex items-center justify-center">
+                <span className="w-7 h-7 rounded-full bg-[#E3A01B] text-[#1B2420] flex items-center justify-center">
                   <ShoppingBag className="w-4 h-4" />
                 </span>
                 <span className="text-xs font-bold">{cartCount} Items • View Cart</span>
               </div>
-              <span className="text-sm font-extrabold text-amber-400">₹{cartTotal}</span>
+              <span className="text-sm font-extrabold text-[#E3A01B]">₹{cartTotal}</span>
             </button>
           </div>
         )}
 
-        {/* Mobile Bottom Navigation Bar */}
-        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-white/95 backdrop-blur-md border-t border-stone-200 px-4 py-2 grid grid-cols-3 gap-2">
+        {/* Mobile Bottom Navigation */}
+        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-white/95 backdrop-blur-md border-t border-[#DDE2DE] px-4 py-2 grid grid-cols-3 gap-2">
           {[
             { id: 'menu', label: 'Menu', icon: Home },
             { id: 'orders', label: `Orders (${orders.length})`, icon: Clock },
@@ -1118,8 +1084,8 @@ export default function App() {
               <button
                 key={tab.id}
                 onClick={() => setActiveNav(tab.id)}
-                className={`py-1.5 rounded-xl flex flex-col items-center gap-0.5 text-[11px] font-bold ${
-                  active ? 'text-[#C2410C] bg-amber-50' : 'text-stone-500'
+                className={`py-1.5 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-bold ${
+                  active ? 'text-[#7A1E48] bg-[#FBEFF4]' : 'text-[#4A5650]'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -1146,18 +1112,18 @@ export default function App() {
                 <div className="flex justify-between items-start gap-2">
                   <div>
                     <h3 className="font-display text-lg font-bold">{dishDisplayName(detailDish)}</h3>
-                    <p className="text-[11px] text-stone-400">{detailDish.name_mr} • {detailDish.stock} left</p>
+                    <p className="text-[11px] text-[#4A5650]">{detailDish.name_mr} • {detailDish.stock} left</p>
                   </div>
-                  <span className="text-lg font-extrabold text-[#C2410C]">₹{detailDish.price}</span>
+                  <span className="text-lg font-extrabold text-[#7A1E48]">₹{detailDish.price}</span>
                 </div>
-                <p className="text-xs text-stone-600">{detailDish.description}</p>
+                <p className="text-xs text-[#33403A]">{detailDish.description}</p>
 
                 {Object.keys(detailDish.attributes || {}).length > 0 && (
-                  <div className="bg-stone-50 rounded-xl p-2.5 grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="bg-[#F7F8F6] rounded-xl p-2.5 grid grid-cols-2 gap-1.5 text-[11px]">
                     {Object.entries(detailDish.attributes).map(([k, v]) => (
                       <div key={k}>
-                        <span className="text-stone-400 block">{k}</span>
-                        <span className="font-semibold text-stone-800">{String(v)}</span>
+                        <span className="text-[#7D8A82] block">{k}</span>
+                        <span className="font-semibold text-[#1B2420]">{String(v)}</span>
                       </div>
                     ))}
                   </div>
@@ -1169,7 +1135,7 @@ export default function App() {
                   const chosen = selectedCustoms[gid] || [];
                   return (
                     <div key={gid} className="space-y-1.5">
-                      <h4 className="text-xs font-bold text-stone-900">
+                      <h4 className="text-xs font-bold text-[#1B2420]">
                         {lang === 'mr' ? grp.name_mr : lang === 'hi' ? grp.name_hi : grp.name}
                       </h4>
                       <div className="grid grid-cols-2 gap-1.5">
@@ -1180,7 +1146,7 @@ export default function App() {
                               key={opt.id}
                               onClick={() => toggleCustomOption(grp, opt)}
                               className={`px-2.5 py-2 rounded-xl border text-left text-[11px] font-semibold flex justify-between ${
-                                active ? 'border-[#C2410C] bg-amber-50 text-[#C2410C]' : 'border-stone-200 text-stone-700'
+                                active ? 'border-[#7A1E48] bg-[#FBEFF4] text-[#7A1E48]' : 'border-[#C3CBC5] text-[#33403A]'
                               }`}
                             >
                               <span>{lang === 'mr' ? opt.label_mr : lang === 'hi' ? opt.label_hi : opt.label}</span>
@@ -1197,11 +1163,11 @@ export default function App() {
                   value={dishNotes}
                   onChange={(e) => setDishNotes(e.target.value)}
                   placeholder="Special note (e.g., no onion)..."
-                  className="w-full px-3 py-2 rounded-xl border border-stone-200 text-xs"
+                  className="w-full px-3 py-2 rounded-xl border border-[#C3CBC5] text-xs"
                 />
 
                 <div className="flex items-center gap-2 pt-1">
-                  <div className="flex items-center gap-1 bg-stone-100 rounded-xl p-1">
+                  <div className="flex items-center gap-1 bg-[#EEF1EE] rounded-full p-1">
                     <button onClick={() => setDishQty((q) => Math.max(1, q - 1))} className="p-1.5">
                       <Minus className="w-3.5 h-3.5" />
                     </button>
@@ -1216,7 +1182,7 @@ export default function App() {
                   <button
                     disabled={!detailDish.available || detailDish.stock <= 0}
                     onClick={confirmAddDetailToCart}
-                    className="flex-1 py-2.5 rounded-xl bg-[#C2410C] text-white font-bold text-xs disabled:opacity-40"
+                    className="flex-1 py-2.5 rounded-full bg-[#7A1E48] text-white font-bold text-xs disabled:opacity-40"
                   >
                     Add • ₹
                     {(detailDish.price +
@@ -1231,29 +1197,29 @@ export default function App() {
           </div>
         )}
 
-        {/* Voice-Triggered Comparison Bottom Sheet */}
+        {/* Comparison Bottom Sheet */}
         {compareDishes && (
           <div className="fixed inset-0 z-50 bg-black/55 flex items-end justify-center">
             <div className="bg-white w-full max-w-md rounded-t-3xl p-4 max-h-[85vh] overflow-y-auto space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-display font-bold text-base flex items-center gap-1.5">
-                  <Scale className="w-4 h-4 text-[#C2410C]" /> Compare Dishes
+                  <Scale className="w-4 h-4 text-[#7A1E48]" /> Compare Dishes
                 </span>
                 <button onClick={() => setCompareDishes(null)}><X className="w-4 h-4" /></button>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 {compareDishes.map((d) => (
-                  <div key={d.id} className="border rounded-2xl p-2.5 space-y-2 text-xs">
+                  <div key={d.id} className="border border-[#DDE2DE] rounded-2xl p-2.5 space-y-2 text-xs">
                     <img src={`${API_BASE}${d.image_url}`} alt={d.name} className="w-full h-24 object-cover rounded-xl" />
                     <p className="font-bold">{dishDisplayName(d)}</p>
-                    <p className="font-extrabold text-[#C2410C]">₹{d.price}</p>
-                    <p className="text-[10px] text-stone-500">Spice: {d.spice_level} • {d.stock} left</p>
+                    <p className="font-extrabold text-[#7A1E48]">₹{d.price}</p>
+                    <p className="text-[10px] text-[#4A5650]">Spice: {d.spice_level} • {d.stock} left</p>
                     <button
                       onClick={() => {
                         addItemToCart(d, 1);
                         setCompareDishes(null);
                       }}
-                      className="w-full py-1.5 rounded-lg bg-[#C2410C] text-white text-[11px] font-bold"
+                      className="w-full py-1.5 rounded-full bg-[#7A1E48] text-white text-[11px] font-bold"
                     >
                       + Add
                     </button>
@@ -1264,76 +1230,27 @@ export default function App() {
           </div>
         )}
 
-        {/* Cart Bottom Sheet */}
+        {/* Cart Drawer */}
         {cartOpen && (
           <div className="fixed inset-0 z-50 bg-black/55 flex items-end justify-center">
             <div className="bg-white w-full max-w-md rounded-t-3xl max-h-[88vh] flex flex-col shadow-2xl">
-              <div className="p-4 border-b border-stone-200 flex items-center justify-between">
+              <div className="p-4 border-b border-[#DDE2DE] flex items-center justify-between">
                 <h3 className="font-display text-lg font-bold">Table {tableNumber} Cart</h3>
                 <button onClick={() => setCartOpen(false)}><X className="w-5 h-5" /></button>
               </div>
-
               <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
-                {shortageAlert && (
-                  <div className="bg-rose-50 border border-rose-300 rounded-2xl p-3 space-y-2 text-xs">
-                    <p className="font-bold text-rose-900">Availability Notice</p>
-                    {shortageAlert.shortages?.map((s) => (
-                      <p key={s.dish_id} className="text-rose-800">
-                        Requested {s.requested_qty} × {s.dish_name}, only <strong>{s.available_qty}</strong> left.
-                      </p>
-                    ))}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={acceptShortageAvailableQty}
-                        className="px-3 py-1.5 rounded-lg bg-rose-700 text-white font-bold text-[11px]"
-                      >
-                        Order Available Only
-                      </button>
-                      <button
-                        onClick={() => setShortageAlert(null)}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-[11px] font-semibold"
-                      >
-                        Edit Manually
-                      </button>
-                    </div>
-                    {shortageAlert.alternatives?.length > 0 && (
-                      <div className="flex flex-wrap gap-1 pt-1">
-                        {shortageAlert.alternatives.map((alt) => (
-                          <button
-                            key={alt.id}
-                            onClick={() => {
-                              const fullAlt = menuData.items.find((m) => m.id === alt.id);
-                              if (fullAlt) addItemToCart(fullAlt, 1);
-                              setShortageAlert(null);
-                            }}
-                            className="px-2 py-1 rounded-lg bg-white border text-[10px] font-semibold"
-                          >
-                            + {alt.name} (₹{alt.price})
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
                 {cart.map((line) => (
-                  <div key={line.line_id} className="bg-stone-50 rounded-2xl p-2.5 border border-stone-200/70 flex gap-2.5">
+                  <div key={line.line_id} className="bg-[#F7F8F6] rounded-2xl p-2.5 border border-[#DDE2DE] flex gap-2.5">
                     <img src={`${API_BASE}${line.image_url}`} alt={line.name} className="w-14 h-14 rounded-xl object-cover shrink-0" />
                     <div className="flex-1 min-w-0">
                       <div className="flex justify-between items-start">
                         <h4 className="font-bold text-xs">{dishDisplayName(line)}</h4>
                         <button onClick={() => setCart((p) => p.filter((c) => c.line_id !== line.line_id))}>
-                          <Trash2 className="w-3.5 h-3.5 text-stone-400" />
+                          <Trash2 className="w-3.5 h-3.5 text-[#7D8A82]" />
                         </button>
                       </div>
-                      {line.customizations?.length > 0 && (
-                        <p className="text-[10px] text-[#C2410C]">{line.customizations.map((c) => c.label).join(' • ')}</p>
-                      )}
-                      {line.special_instructions && (
-                        <p className="text-[10px] text-stone-500 italic">“{line.special_instructions}”</p>
-                      )}
                       <div className="flex items-center justify-between pt-1">
-                        <div className="inline-flex items-center gap-2 bg-white border rounded-lg px-1.5 py-0.5">
+                        <div className="inline-flex items-center gap-2 bg-white border rounded-full px-2 py-0.5">
                           <button
                             onClick={() =>
                               setCart((p) =>
@@ -1362,9 +1279,8 @@ export default function App() {
                   </div>
                 ))}
               </div>
-
               {cart.length > 0 && (
-                <div className="p-4 border-t border-stone-200 bg-stone-50 space-y-2.5">
+                <div className="p-4 border-t border-[#DDE2DE] bg-[#F7F8F6] space-y-2.5">
                   <div className="flex justify-between text-sm font-extrabold">
                     <span>Total (incl. 5% GST)</span>
                     <span>₹{cartTotal.toFixed(2)}</span>
@@ -1372,7 +1288,7 @@ export default function App() {
                   <button
                     disabled={placingOrder}
                     onClick={() => placeCartOrder()}
-                    className="w-full py-3 rounded-xl bg-[#C2410C] text-white font-bold text-xs disabled:opacity-50"
+                    className="w-full py-3 rounded-full bg-[#7A1E48] text-white font-bold text-xs disabled:opacity-50"
                   >
                     {placingOrder ? 'Sending…' : 'Confirm & Send to Kitchen'}
                   </button>

@@ -2,109 +2,94 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const WS_BASE = import.meta.env.VITE_WS_URL || 'ws://localhost:4000/ws';
 
-function floatTo16BitPCM(float32Array) {
-  const buffer = new ArrayBuffer(float32Array.length * 2);
-  const view = new DataView(buffer);
-  for (let i = 0; i < float32Array.length; i++) {
-    const s = Math.max(-1, Math.min(1, float32Array[i]));
-    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+const WORKLET_CODE = `
+class RasaCapture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / 16000;
+    this.buf = new Int16Array(640); // 40 ms @ 16kHz
+    this.n = 0;
+    this.pos = 0;
+    this.level = 0;
   }
-  return new Uint8Array(buffer);
-}
-
-function downsampleBuffer(buffer, inputRate, outputRate = 16000) {
-  if (inputRate === outputRate) return buffer;
-  const ratio = inputRate / outputRate;
-  const newLength = Math.round(buffer.length / ratio);
-  const result = new Float32Array(newLength);
-  let offsetResult = 0;
-  let offsetBuffer = 0;
-  while (offsetResult < result.length) {
-    const nextOffsetBuffer = Math.round((offsetResult + 1) * ratio);
-    let accum = 0;
-    let count = 0;
-    for (let i = offsetBuffer; i < nextOffsetBuffer && i < buffer.length; i++) {
-      accum += buffer[i];
-      count++;
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    let sum = 0;
+    for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+    this.level = Math.max(Math.sqrt(sum / ch.length), this.level * 0.85);
+    while (this.pos < ch.length) {
+      const i = Math.floor(this.pos);
+      const f = this.pos - i;
+      const a = ch[i];
+      const b = i + 1 < ch.length ? ch[i + 1] : a;
+      let s = a + (b - a) * f;
+      s = Math.max(-1, Math.min(1, s));
+      this.buf[this.n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      if (this.n === this.buf.length) {
+        this.port.postMessage({ pcm: this.buf.buffer.slice(0), level: this.level });
+        this.n = 0;
+      }
+      this.pos += this.ratio;
     }
-    result[offsetResult] = count > 0 ? accum / count : 0;
-    offsetResult++;
-    offsetBuffer = nextOffsetBuffer;
+    this.pos -= ch.length;
+    return true;
   }
-  return result;
 }
-
-function uint8ToBase64(bytes) {
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
-
-function base64ToInt16(base64) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new Int16Array(bytes.buffer);
-}
+registerProcessor('rasa-capture', RasaCapture);
+`;
 
 export function useGeminiLive({ role, tableNumber = 4, lang = 'en', onUiAction }) {
-  const [status, setStatus] = useState('idle');
+  const [status, setStatus] = useState('idle'); // idle | connecting | listening | speaking | error
   const [errorMsg, setErrorMsg] = useState('');
   const [micLevel, setMicLevel] = useState(0);
 
   const wsRef = useRef(null);
   const readyRef = useRef(false);
-  const micCtxRef = useRef(null);
-  const playCtxRef = useRef(null);
+  const inCtxRef = useRef(null);
+  const outCtxRef = useRef(null);
+  const outGainRef = useRef(null);
+  const analyserRef = useRef(null);
+  const nodeRef = useRef(null);
   const streamRef = useRef(null);
-  const procRef = useRef(null);
-  const nextPlayTimeRef = useRef(0);
-  const activeSourcesRef = useRef([]);
-  const aiSpeakingUntilRef = useRef(0);
+  const sourcesRef = useRef(new Set());
+  const nextTimeRef = useRef(0);
   const onUiActionRef = useRef(onUiAction);
   onUiActionRef.current = onUiAction;
 
-  const stopPlayback = useCallback(() => {
-    for (const src of activeSourcesRef.current) {
-      try { src.stop(); } catch {}
+  const flushPlayback = useCallback(() => {
+    for (const s of sourcesRef.current) {
+      try { s.stop(); } catch {}
     }
-    activeSourcesRef.current = [];
-    aiSpeakingUntilRef.current = 0;
-    if (playCtxRef.current) nextPlayTimeRef.current = playCtxRef.current.currentTime;
+    sourcesRef.current.clear();
+    nextTimeRef.current = 0;
   }, []);
 
-  const playPcm24k = useCallback((base64Data) => {
-    if (!playCtxRef.current) {
-      playCtxRef.current = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-      nextPlayTimeRef.current = playCtxRef.current.currentTime;
-    }
-    const ctx = playCtxRef.current;
-    if (ctx.state === 'suspended') ctx.resume();
+  const playBinaryPcm24k = useCallback((buf) => {
+    const ctx = outCtxRef.current;
+    const outGain = outGainRef.current;
+    if (!ctx || !outGain) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
 
-    const int16 = base64ToInt16(base64Data);
-    const float32 = new Float32Array(int16.length);
-    for (let i = 0; i < int16.length; i++) float32[i] = int16[i] / 32768;
-
-    const audioBuffer = ctx.createBuffer(1, float32.length, 24000);
-    audioBuffer.getChannelData(0).set(float32);
+    const pcm = new Int16Array(buf);
+    if (!pcm.length) return;
+    const audio = ctx.createBuffer(1, pcm.length, 24000);
+    const ch = audio.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 0x8000;
 
     const src = ctx.createBufferSource();
-    src.buffer = audioBuffer;
-    src.connect(ctx.destination);
-
-    const startAt = Math.max(ctx.currentTime + 0.015, nextPlayTimeRef.current);
-    src.start(startAt);
-    nextPlayTimeRef.current = startAt + audioBuffer.duration;
-    aiSpeakingUntilRef.current = Date.now() + Math.ceil((nextPlayTimeRef.current - ctx.currentTime) * 1000) + 160;
-    activeSourcesRef.current.push(src);
+    src.buffer = audio;
+    src.connect(outGain);
+    const now = ctx.currentTime;
+    if (nextTimeRef.current < now + 0.025) nextTimeRef.current = now + 0.025;
+    src.start(nextTimeRef.current);
+    nextTimeRef.current += audio.duration;
+    sourcesRef.current.add(src);
 
     setStatus('speaking');
     src.onended = () => {
-      activeSourcesRef.current = activeSourcesRef.current.filter((s) => s !== src);
-      if (activeSourcesRef.current.length === 0) {
+      sourcesRef.current.delete(src);
+      if (sourcesRef.current.size === 0) {
         setStatus((prev) => (prev === 'speaking' ? 'listening' : prev));
       }
     };
@@ -112,82 +97,99 @@ export function useGeminiLive({ role, tableNumber = 4, lang = 'en', onUiAction }
 
   const stop = useCallback(() => {
     readyRef.current = false;
-    stopPlayback();
-    if (procRef.current) { try { procRef.current.disconnect(); } catch {} procRef.current = null; }
-    if (streamRef.current) { streamRef.current.getTracks().forEach((t) => t.stop()); streamRef.current = null; }
-    if (micCtxRef.current) { try { micCtxRef.current.close(); } catch {} micCtxRef.current = null; }
-    if (wsRef.current) { try { wsRef.current.close(); } catch {} wsRef.current = null; }
+    flushPlayback();
+    try { nodeRef.current?.port.close(); } catch {}
+    try { nodeRef.current?.disconnect(); } catch {}
+    nodeRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    inCtxRef.current?.close().catch(() => {});
+    inCtxRef.current = null;
+    outCtxRef.current?.close().catch(() => {});
+    outCtxRef.current = null;
+    outGainRef.current = null;
+    analyserRef.current = null;
+    if (wsRef.current) {
+      try { wsRef.current.close(); } catch {}
+      wsRef.current = null;
+    }
     setMicLevel(0);
     setStatus('idle');
-  }, [stopPlayback]);
+  }, [flushPlayback]);
 
   const start = useCallback(async ({ withMic = true } = {}) => {
     stop();
     setErrorMsg('');
     setStatus('connecting');
 
-    if (!playCtxRef.current) {
-      playCtxRef.current = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
-    }
-    if (playCtxRef.current.state === 'suspended') playCtxRef.current.resume();
-
-    // Open WebSocket AND request microphone simultaneously to minimize startup time
     const liveUrl = WS_BASE.replace(/\/ws$/, '/ws/live');
     const ws = new WebSocket(`${liveUrl}?role=${role}&table=${tableNumber}&lang=${lang}`);
+    ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
 
+    const outCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+    outCtxRef.current = outCtx;
+    const outGain = outCtx.createGain();
+    const analyser = outCtx.createAnalyser();
+    analyser.fftSize = 256;
+    outGain.connect(analyser).connect(outCtx.destination);
+    outGainRef.current = outGain;
+    analyserRef.current = analyser;
+    outCtx.resume().catch(() => {});
+
     if (withMic) {
-      navigator.mediaDevices
-        .getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-        })
-        .then((stream) => {
-          if (wsRef.current !== ws) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        if (wsRef.current !== ws) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        const inCtx = new (window.AudioContext || window.webkitAudioContext)();
+        inCtxRef.current = inCtx;
+        await inCtx.resume().catch(() => {});
+
+        const blobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: 'application/javascript' }));
+        await inCtx.audioWorklet.addModule(blobUrl);
+        URL.revokeObjectURL(blobUrl);
+
+        if (wsRef.current !== ws) return;
+        const src = inCtx.createMediaStreamSource(stream);
+        const node = new AudioWorkletNode(inCtx, 'rasa-capture');
+        nodeRef.current = node;
+        src.connect(node);
+        const sink = inCtx.createGain();
+        sink.gain.value = 0;
+        node.connect(sink).connect(inCtx.destination);
+
+        node.port.onmessage = (ev) => {
+          setMicLevel(Math.min(1, ev.data.level * 4));
+          if (readyRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(ev.data.pcm);
           }
-          streamRef.current = stream;
-          const micCtx = new (window.AudioContext || window.webkitAudioContext)();
-          micCtxRef.current = micCtx;
-          const source = micCtx.createMediaStreamSource(stream);
-          const proc = micCtx.createScriptProcessor(2048, 1, 1);
-          const silentGain = micCtx.createGain();
-          silentGain.gain.value = 0;
-          procRef.current = proc;
-
-          proc.onaudioprocess = (e) => {
-            if (!readyRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-            if (Date.now() < aiSpeakingUntilRef.current) {
-              setMicLevel(0);
-              return;
-            }
-            const input = e.inputBuffer.getChannelData(0);
-            let sum = 0;
-            for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
-            setMicLevel(Math.min(1, Math.sqrt(sum / input.length) * 6));
-
-            const downsampled = downsampleBuffer(input, micCtx.sampleRate, 16000);
-            wsRef.current.send(JSON.stringify({ type: 'audio', data: uint8ToBase64(floatTo16BitPCM(downsampled)) }));
-          };
-
-          source.connect(proc);
-          proc.connect(silentGain);
-          silentGain.connect(micCtx.destination);
-        })
-        .catch((micErr) => setErrorMsg(`Mic unavailable (${micErr.message}).`));
+        };
+      } catch (micErr) {
+        setErrorMsg(`Mic unavailable (${micErr.message}).`);
+      }
     }
 
-    ws.onmessage = async (event) => {
+    ws.onmessage = (event) => {
+      if (typeof event.data !== 'string') {
+        playBinaryPcm24k(event.data);
+        return;
+      }
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === 'LIVE_READY') {
           readyRef.current = true;
           setStatus('listening');
-        } else if (msg.type === 'AUDIO_OUT') {
-          playPcm24k(msg.data);
         } else if (msg.type === 'INTERRUPTED') {
-          stopPlayback();
+          flushPlayback();
           setStatus('listening');
+        } else if (msg.type === 'TURN_COMPLETE') {
+          if (sourcesRef.current.size === 0) setStatus('listening');
         } else if (msg.type === 'UI_ACTION') {
           onUiActionRef.current?.(msg.action, msg.payload);
         } else if (msg.type === 'LIVE_ERROR') {
@@ -208,7 +210,7 @@ export function useGeminiLive({ role, tableNumber = 4, lang = 'en', onUiAction }
       readyRef.current = false;
       setStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
     };
-  }, [lang, playPcm24k, role, stop, stopPlayback, tableNumber]);
+  }, [flushPlayback, lang, playBinaryPcm24k, role, stop, tableNumber]);
 
   const sendText = useCallback((text) => {
     if (!text.trim()) return;

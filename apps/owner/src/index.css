@@ -2,10 +2,38 @@
 
 @layer base {
   body {
-    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-family: 'Mukta', system-ui, -apple-system, sans-serif;
+    line-height: 1.5;
   }
   .font-display {
-    font-family: 'Fraunces', Georgia, serif;
+    font-family: 'Baloo 2', system-ui, sans-serif;
   }
 }
 
+.mic-rings,
+.mic-rings::before,
+.mic-rings::after {
+  border-radius: 9999px;
+}
+.mic-rings {
+  --lvl: 0;
+  background: radial-gradient(circle, rgba(227, 160, 27, 0.28) 0 42%, transparent 45%);
+  transform: scale(calc(0.84 + var(--lvl) * 0.42));
+  transition: transform 80ms linear;
+}
+.mic-rings::before,
+.mic-rings::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid rgba(227, 160, 27, 0.55);
+  transform: scale(calc(0.75 + var(--lvl) * 0.45));
+  transition: transform 110ms linear;
+}
+.mic-rings::after {
+  border-color: rgba(122, 30, 72, 0.35);
+  transform: scale(calc(0.92 + var(--lvl) * 0.3));
+}
+.mic-rings[data-active='false'] {
+  opacity: 0.45;
+}

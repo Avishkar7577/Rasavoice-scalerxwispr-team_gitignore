@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mic,
-  MicOff,
+  Square,
   Volume2,
   VolumeX,
   ChefHat,
@@ -13,7 +13,6 @@ import {
   Minus,
   AlertTriangle,
   RefreshCw,
-  Clock,
   X,
   Package,
 } from 'lucide-react';
@@ -28,6 +27,13 @@ const LANG_OPTIONS = [
   { code: 'en', label: 'EN', speechCode: 'en-IN' },
 ];
 
+const NEXT_STATUS = {
+  pending: { to: 'accepted', label: 'Accept', color: 'bg-[#7A1E48] text-white' },
+  accepted: { to: 'preparing', label: 'Start Cooking', color: 'bg-[#E3A01B] text-[#1B2420]' },
+  preparing: { to: 'ready', label: 'Mark Ready', color: 'bg-[#2F6B4F] text-white' },
+  ready: { to: 'served', label: 'Served', color: 'bg-[#1B2420] text-white' },
+};
+
 export default function App() {
   const [lang, setLang] = useState('mr');
   const [activeTab, setActiveTab] = useState('tickets'); // tickets | stock | requests
@@ -41,6 +47,12 @@ export default function App() {
   const [askModalOrder, setAskModalOrder] = useState(null);
   const [clarifyText, setClarifyText] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
+  const [, setClockTick] = useState(0);
+
+  useEffect(() => {
+    const t = setInterval(() => setClockTick((n) => n + 1), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const fetchAll = useCallback(async () => {
     try {
@@ -73,6 +85,8 @@ export default function App() {
         setHighlightedDishId(payload.dish_id);
         setActiveTab('stock');
         fetchAll();
+      } else if (action === 'KITCHEN_TAB' && payload.tab) {
+        setActiveTab(payload.tab);
       }
     },
   });
@@ -214,31 +228,33 @@ export default function App() {
   }, [orders, statusFilter]);
 
   const pendingServiceRequests = serviceRequests.filter((s) => s.status !== 'completed');
-  const isVoiceActive = live.status === 'listening' || live.status === 'speaking';
+  const isVoiceActive = live.status === 'listening' || live.status === 'speaking' || live.status === 'connecting';
 
   return (
-    <div className="min-h-screen bg-slate-900 flex justify-center">
-      <div className="w-full max-w-md min-h-screen bg-slate-950 text-slate-100 shadow-2xl relative flex flex-col pb-20">
-        {/* Compact Mobile Top Header */}
-        <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-2">
+    <div className="min-h-screen bg-[#C3CBC5] flex justify-center">
+      <div className="w-full max-w-md min-h-screen bg-[#EEF1EE] text-[#1B2420] shadow-2xl relative flex flex-col pb-24">
+        {/* Ink Kitchen Header */}
+        <header className="sticky top-0 z-30 bg-[#1B2420] text-white px-4 py-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-full bg-[#E3A01B] text-[#1B2420] flex items-center justify-center shrink-0">
               <ChefHat className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-sm font-extrabold text-white">Kitchen Live</h1>
-              <p className="text-[10px] text-emerald-400 font-bold">REAL-TIME SYNC</p>
+              <h1 className="font-display text-base font-bold leading-tight">Kitchen Live</h1>
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#2F6B4F] bg-[#DDEEE4] px-2 py-0.5 rounded-full">
+                ● LIVE KOT
+              </span>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex bg-slate-800 rounded-xl p-0.5 border border-slate-700">
+            <div className="inline-flex bg-white/10 rounded-full p-0.5">
               {LANG_OPTIONS.map((l) => (
                 <button
                   key={l.code}
                   onClick={() => setLang(l.code)}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold ${
-                    lang === l.code ? 'bg-amber-500 text-slate-950' : 'text-slate-300'
+                  className={`px-2 py-1 rounded-full text-[11px] font-bold ${
+                    lang === l.code ? 'bg-[#E3A01B] text-[#1B2420]' : 'text-white/80'
                   }`}
                 >
                   {l.label}
@@ -248,89 +264,75 @@ export default function App() {
 
             <button
               onClick={() => setTtsEnabled((v) => !v)}
-              className={`p-2 rounded-xl border ${
-                ttsEnabled
-                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                  : 'bg-slate-800 text-slate-400 border-slate-700'
-              }`}
+              className={`p-2 rounded-full ${ttsEnabled ? 'bg-[#2F6B4F] text-white' : 'bg-white/10 text-white/60'}`}
               title="Toggle Voice Alerts"
             >
               {ttsEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
 
-            <button
-              onClick={fetchAll}
-              className="p-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-300"
-              title="Refresh"
-            >
+            <button onClick={fetchAll} className="p-2 rounded-full bg-white/10 text-white" title="Refresh">
               <RefreshCw className="w-4 h-4" />
             </button>
           </div>
         </header>
 
-        {/* Hands-Free Kitchen Voice Control Card (Pure Voice, No Conversation Log) */}
-        <div className="px-4 pt-3">
-          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-3.5 flex items-center justify-between gap-3">
-            <div className="space-y-1">
-              <p className="text-xs font-extrabold text-amber-400 uppercase tracking-wide">Gemini Live Kitchen</p>
-              <p className="text-xs text-slate-200 font-semibold">
-                {live.status === 'speaking'
-                  ? 'Announcing…'
-                  : live.status === 'listening'
-                  ? 'Listening for stock / order command…'
-                  : live.status === 'connecting'
+        {/* Hands-Free Kitchen Voice Card with Haldi Mic Rings */}
+        <section className="px-4 pt-3 pb-1 flex flex-col items-center">
+          <div className="w-full bg-white rounded-3xl border border-[#C3CBC5] p-3.5 flex items-center justify-between gap-3 shadow-xs">
+            <div className="space-y-0.5 min-w-0">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#7A1E48]">Hands-Free Kitchen Voice</span>
+              <p className="font-display text-sm font-bold text-[#1B2420]">
+                {live.status === 'connecting'
                   ? 'Connecting…'
-                  : 'Tap Mic for hands-free ops'}
+                  : live.status === 'speaking'
+                  ? 'Speaking…'
+                  : live.status === 'listening'
+                  ? 'Listening — speak Marathi, हिंदी or EN'
+                  : 'Tap Mic for voice stock & KOT'}
               </p>
-              <div className="flex items-center gap-1 h-2.5 pt-0.5">
-                {[0.4, 0.8, 0.5, 1, 0.6, 0.9].map((m, idx) => (
-                  <span
-                    key={idx}
-                    className={`w-1 rounded-full transition-all ${isVoiceActive ? 'bg-amber-400' : 'bg-slate-700'}`}
-                    style={{
-                      height: isVoiceActive
-                        ? `${Math.max(3, Math.round((live.status === 'speaking' ? 0.7 : live.micLevel + 0.25) * m * 12))}px`
-                        : '3px',
-                    }}
-                  />
-                ))}
-              </div>
+              <p className="text-[11px] text-[#4A5650]">“फक्त ३ मिसळ उरल्या” • “Table 5 ready”</p>
             </div>
 
-            <button
-              onClick={() => (isVoiceActive ? live.stop() : live.start({ withMic: true }))}
-              className={`px-4 py-2.5 rounded-xl font-extrabold text-xs flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                isVoiceActive ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
-              }`}
-            >
-              {isVoiceActive ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              <span>{isVoiceActive ? 'Stop' : 'Speak'}</span>
-            </button>
+            <div className="relative grid place-items-center h-20 w-20 shrink-0">
+              <div
+                className="mic-rings pointer-events-none absolute inset-0"
+                data-active={isVoiceActive}
+                style={{ '--lvl': live.status === 'speaking' ? 0.65 : live.micLevel }}
+              />
+              <button
+                onClick={() => (isVoiceActive ? live.stop() : live.start({ withMic: true }))}
+                className={`relative z-10 grid place-items-center h-14 w-14 rounded-full text-[#3A0C22] shadow-md cursor-pointer ${
+                  isVoiceActive ? 'bg-[#EBB232] scale-105' : 'bg-[#E3A01B]'
+                }`}
+              >
+                {isVoiceActive ? <Square className="w-5 h-5" fill="currentColor" /> : <Mic className="w-6 h-6" />}
+              </button>
+            </div>
           </div>
 
           {live.errorMsg && (
-            <div className="mt-2 text-[11px] bg-rose-500/15 border border-rose-500/30 text-rose-200 rounded-xl px-3 py-2 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <div className="mt-2 w-full text-[11px] bg-[#F8DEDA] border border-[#C2372B]/30 text-[#9E2A20] rounded-xl px-3 py-2 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{live.errorMsg}</span>
             </div>
           )}
-        </div>
+        </section>
 
-        {/* TAB 1: TICKETS */}
+        {/* TAB 1: KOT TICKETS */}
         {activeTab === 'tickets' && (
-          <main className="px-4 pt-3 space-y-3">
+          <main className="px-4 pt-3 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-extrabold flex items-center gap-1.5">
-                <Flame className="w-4 h-4 text-amber-400" />
-                Orders ({visibleOrders.length})
+              <h2 className="font-display text-base font-bold flex items-center gap-1.5">
+                <Flame className="w-4 h-4 text-[#7A1E48]" />
+                KOT Queue ({visibleOrders.length})
               </h2>
-              <div className="flex gap-1 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+              <div className="flex gap-1 bg-white p-0.5 rounded-full border border-[#C3CBC5]">
                 {['active', 'all'].map((f) => (
                   <button
                     key={f}
                     onClick={() => setStatusFilter(f)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold capitalize ${
-                      statusFilter === f ? 'bg-slate-700 text-white' : 'text-slate-400'
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold capitalize ${
+                      statusFilter === f ? 'bg-[#1B2420] text-white' : 'text-[#4A5650]'
                     }`}
                   >
                     {f}
@@ -339,87 +341,88 @@ export default function App() {
               </div>
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-5">
               {visibleOrders.map((order) => {
                 const orderClarifications = clarifications.filter((c) => c.order_id === order.id);
                 const isHighlighted = highlightedOrderId === order.id;
+                const mins = Math.max(0, Math.round((Date.now() - new Date(order.created_at).getTime()) / 60000));
+                const next = NEXT_STATUS[order.status];
 
                 return (
-                  <div
+                  <article
                     key={order.id}
-                    className={`rounded-2xl bg-slate-900 border-2 p-3.5 space-y-2.5 ${
-                      isHighlighted
-                        ? 'border-amber-400'
-                        : order.status === 'pending'
-                        ? 'border-rose-500/70'
-                        : order.status === 'preparing'
-                        ? 'border-amber-500/60'
-                        : order.status === 'ready'
-                        ? 'border-emerald-500/70'
-                        : 'border-slate-800'
+                    className={`kot px-4 py-4 shadow-md space-y-3 ${
+                      isHighlighted || order.status === 'pending' ? 'ring-2 ring-[#7A1E48]' : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2.5 py-0.5 rounded-lg bg-amber-500 text-slate-950 font-extrabold text-xs">
-                          Table {order.table_number}
-                        </span>
-                        <span className="text-[11px] text-slate-400 flex items-center gap-1">
-                          <Clock className="w-3 h-3" />
-                          {new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
+                    <div className="flex items-start justify-between">
+                      <div>
+                        <p className="font-display text-2xl font-extrabold leading-none text-[#1B2420]">
+                          T{order.table_number}
+                        </p>
+                        <p className="text-[11px] text-[#4A5650] mt-0.5">
+                          {order.id} • Guest: <strong className="uppercase">{order.customer_lang}</strong>
+                        </p>
                       </div>
 
                       <div className="flex items-center gap-1.5">
                         <button
                           onClick={() => speakOrderAnnouncement(buildOrderSpeechText(order))}
-                          className="p-1.5 rounded-lg bg-slate-800 text-amber-400"
+                          className="p-1.5 rounded-full bg-[#EEF1EE] text-[#7A1E48]"
+                          title="Speak KOT aloud"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                         </button>
-                        <span className="px-2 py-0.5 rounded-md bg-slate-800 text-[10px] font-extrabold uppercase text-amber-300">
-                          {order.status}
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                            mins >= 20
+                              ? 'bg-[#F8DEDA] text-[#9E2A20]'
+                              : mins >= 10
+                              ? 'bg-[#FCEFC9] text-[#B87D0C]'
+                              : 'bg-[#EEF1EE] text-[#4A5650]'
+                          }`}
+                        >
+                          {mins}m
                         </span>
                       </div>
                     </div>
 
-                    <div className="bg-slate-950/70 rounded-xl p-2.5 space-y-1.5 border border-slate-800">
+                    <ul className="border-t border-dashed border-[#C3CBC5] pt-2.5 space-y-2">
                       {order.items.map((it, idx) => (
-                        <div key={idx} className="text-xs border-b border-slate-800/80 last:border-0 pb-1.5 last:pb-0">
-                          <div className="font-bold text-white">
-                            <span className="text-amber-400 mr-1">{it.quantity}×</span>
+                        <li key={idx} className="text-sm">
+                          <p className="font-bold text-[#1B2420]">
+                            <span className="text-[#7A1E48] mr-1.5">{it.quantity} ×</span>
                             {itemDisplayName(it)}
-                          </div>
+                          </p>
                           {it.customizations?.length > 0 && (
-                            <p className="text-[11px] text-amber-300">
+                            <p className="pl-6 text-xs text-[#7A1E48] font-medium">
                               {it.customizations
                                 .map((c) => (lang === 'mr' ? c.label_mr || c.label : lang === 'hi' ? c.label_hi || c.label : c.label))
-                                .join(' • ')}
+                                .join(' · ')}
                             </p>
                           )}
                           {(it.special_instructions || it.special_instructions_mr) && (
-                            <p className="text-[11px] text-rose-300 font-semibold">
-                              Note:{' '}
-                              {lang === 'mr'
+                            <p className="pl-6 text-xs text-[#C2372B] italic font-semibold">
+                              “{lang === 'mr'
                                 ? it.special_instructions_mr || it.special_instructions
                                 : lang === 'hi'
                                 ? it.special_instructions_hi || it.special_instructions
-                                : it.special_instructions}
+                                : it.special_instructions}”
                             </p>
                           )}
-                        </div>
+                        </li>
                       ))}
-                    </div>
+                    </ul>
 
                     {orderClarifications.length > 0 && (
-                      <div className="bg-slate-800/70 rounded-xl p-2 text-[11px] space-y-1">
+                      <div className="bg-[#FCEFC9]/60 rounded-xl p-2 text-[11px] space-y-1">
                         {orderClarifications.map((c) => (
                           <div key={c.id}>
-                            <p className="text-amber-300">
+                            <p className="text-[#3A0C22]">
                               Q: {lang === 'mr' ? c.question_mr : lang === 'hi' ? c.question_hi : c.question_en}
                             </p>
                             {c.status === 'answered' && (
-                              <p className="text-emerald-300 font-semibold">
+                              <p className="text-[#245540] font-bold">
                                 Guest: {lang === 'mr' ? c.reply_mr : lang === 'hi' ? c.reply_hi : c.reply_en}
                               </p>
                             )}
@@ -428,92 +431,84 @@ export default function App() {
                       </div>
                     )}
 
-                    <div className="flex gap-2">
-                      {order.status === 'pending' && (
+                    <div className="flex gap-2 pt-1">
+                      {next && (
                         <button
-                          onClick={() => updateOrderStatus(order.id, 'accepted')}
-                          className="flex-1 py-2 rounded-xl bg-sky-500 text-slate-950 font-bold text-xs"
+                          onClick={() => updateOrderStatus(order.id, next.to)}
+                          className={`flex-1 py-2.5 rounded-full font-bold text-xs shadow-xs ${next.color}`}
                         >
-                          Accept
+                          {next.label}
                         </button>
                       )}
-                      {(order.status === 'pending' || order.status === 'accepted') && (
-                        <button
-                          onClick={() => updateOrderStatus(order.id, 'preparing')}
-                          className="flex-1 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs"
-                        >
-                          Preparing
-                        </button>
-                      )}
-                      {order.status === 'preparing' && (
+                      {order.status === 'accepted' && (
                         <button
                           onClick={() => updateOrderStatus(order.id, 'ready')}
-                          className="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs"
+                          className="px-3 py-2.5 rounded-full bg-[#DDEEE4] text-[#245540] font-bold text-xs"
                         >
-                          Mark Ready
-                        </button>
-                      )}
-                      {order.status === 'ready' && (
-                        <button
-                          onClick={() => updateOrderStatus(order.id, 'served')}
-                          className="flex-1 py-2 rounded-xl bg-slate-700 text-white font-bold text-xs"
-                        >
-                          Mark Served
+                          Ready Now
                         </button>
                       )}
                       <button
                         onClick={() => setAskModalOrder(order)}
-                        className="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-xs font-semibold inline-flex items-center gap-1"
+                        className="px-3.5 py-2.5 rounded-full bg-[#EEF1EE] text-[#1B2420] text-xs font-bold inline-flex items-center gap-1"
                       >
-                        <MessageSquare className="w-3.5 h-3.5 text-amber-400" /> Ask
+                        <MessageSquare className="w-3.5 h-3.5 text-[#7A1E48]" /> Ask
                       </button>
                     </div>
-                  </div>
+                  </article>
                 );
               })}
             </div>
           </main>
         )}
 
-        {/* TAB 2: STOCK */}
+        {/* TAB 2: PORTION STOCK */}
         {activeTab === 'stock' && (
           <main className="px-4 pt-3 space-y-2.5">
-            <h2 className="text-sm font-extrabold">Portion Stock Control</h2>
+            <h2 className="font-display text-base font-bold">Portion Availability</h2>
             {menuItems.map((dish) => {
               const isOut = dish.stock <= 0;
               const isLow = dish.stock <= 5;
               return (
                 <div
                   key={dish.id}
-                  className={`p-3 rounded-2xl border flex items-center justify-between gap-2 ${
+                  className={`p-3 rounded-2xl bg-white border flex items-center justify-between gap-2 ${
                     highlightedDishId === dish.id
-                      ? 'border-amber-400 bg-amber-500/10'
+                      ? 'border-[#E3A01B] ring-2 ring-[#E3A01B]/40'
                       : isOut
-                      ? 'border-rose-500/40 bg-rose-950/20'
+                      ? 'border-[#C2372B]/50'
                       : isLow
-                      ? 'border-amber-500/40 bg-amber-950/20'
-                      : 'border-slate-800 bg-slate-900'
+                      ? 'border-[#E3A01B]'
+                      : 'border-[#DDE2DE]'
                   }`}
                 >
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-white truncate">{itemDisplayName(dish)}</p>
-                    <p className={`text-[11px] font-semibold ${isOut ? 'text-rose-400' : isLow ? 'text-amber-400' : 'text-emerald-400'}`}>
-                      {isOut ? 'SOLD OUT' : `${dish.stock} portions left`}
-                    </p>
+                    <p className="text-xs font-bold text-[#1B2420] truncate">{itemDisplayName(dish)}</p>
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold mt-0.5 ${
+                        isOut
+                          ? 'bg-[#F8DEDA] text-[#9E2A20]'
+                          : isLow
+                          ? 'bg-[#FCEFC9] text-[#B87D0C]'
+                          : 'bg-[#DDEEE4] text-[#245540]'
+                      }`}
+                    >
+                      {isOut ? 'SOLD OUT' : `${dish.stock} left`}
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <button onClick={() => adjustStock(dish.id, 'add', -1)} className="p-2 rounded-xl bg-slate-800">
+                    <button onClick={() => adjustStock(dish.id, 'add', -1)} className="p-2 rounded-full bg-[#EEF1EE]">
                       <Minus className="w-3.5 h-3.5" />
                     </button>
                     <button
                       onClick={() => adjustStock(dish.id, 'add', 5)}
-                      className="px-2.5 py-2 rounded-xl bg-emerald-500/20 text-emerald-300 text-xs font-bold"
+                      className="px-3 py-1.5 rounded-full bg-[#DDEEE4] text-[#245540] text-xs font-bold"
                     >
                       +5
                     </button>
                     <button
                       onClick={() => adjustStock(dish.id, 'sold_out', 0)}
-                      className="px-2.5 py-2 rounded-xl bg-rose-500/20 text-rose-300 text-xs font-bold"
+                      className="px-3 py-1.5 rounded-full bg-[#F8DEDA] text-[#9E2A20] text-xs font-bold"
                     >
                       Out
                     </button>
@@ -524,28 +519,28 @@ export default function App() {
           </main>
         )}
 
-        {/* TAB 3: REQUESTS */}
+        {/* TAB 3: TABLE REQUESTS */}
         {activeTab === 'requests' && (
           <main className="px-4 pt-3 space-y-2.5">
-            <h2 className="text-sm font-extrabold">Table Service Requests</h2>
+            <h2 className="font-display text-base font-bold">Table Requests</h2>
             {pendingServiceRequests.length === 0 ? (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-500">
+              <div className="bg-white border border-[#DDE2DE] rounded-2xl p-8 text-center text-xs text-[#7D8A82]">
                 All table service requests cleared.
               </div>
             ) : (
               pendingServiceRequests.map((sr) => (
-                <div key={sr.id} className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+                <div key={sr.id} className="bg-[#FCEFC9] border border-[#E3A01B] rounded-2xl p-3.5 flex items-center justify-between gap-2">
                   <div>
-                    <span className="text-xs font-extrabold text-amber-400">
-                      Table {sr.table_number} • {sr.type.toUpperCase()}
+                    <span className="text-xs font-extrabold text-[#7A1E48]">
+                      Table {sr.table_number} · {sr.type.toUpperCase()}
                     </span>
-                    <p className="text-xs text-slate-200 mt-0.5">
+                    <p className="text-xs text-[#1B2420] font-semibold mt-0.5">
                       {lang === 'mr' ? sr.message_mr || sr.message : lang === 'hi' ? sr.message_hi || sr.message : sr.message}
                     </p>
                   </div>
                   <button
                     onClick={() => completeServiceRequest(sr.id)}
-                    className="px-3 py-2 rounded-xl bg-emerald-500 text-slate-950 text-xs font-bold inline-flex items-center gap-1"
+                    className="px-3.5 py-2 rounded-full bg-[#2F6B4F] text-white text-xs font-bold inline-flex items-center gap-1"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" /> Done
                   </button>
@@ -556,11 +551,11 @@ export default function App() {
         )}
 
         {/* Mobile Bottom Tab Bar */}
-        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-slate-900/95 backdrop-blur-md border-t border-slate-800 px-4 py-2 grid grid-cols-3 gap-2">
+        <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-white/95 backdrop-blur-md border-t border-[#DDE2DE] px-4 py-2 grid grid-cols-3 gap-2">
           {[
-            { id: 'tickets', label: `Tickets (${visibleOrders.length})`, icon: Flame },
+            { id: 'tickets', label: `KOT (${visibleOrders.length})`, icon: Flame },
             { id: 'stock', label: 'Stock', icon: Package },
-            { id: 'requests', label: `Alerts (${pendingServiceRequests.length})`, icon: Bell },
+            { id: 'requests', label: `Requests (${pendingServiceRequests.length})`, icon: Bell },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -568,8 +563,8 @@ export default function App() {
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-1.5 rounded-xl flex flex-col items-center gap-0.5 text-[11px] font-bold ${
-                  active ? 'text-amber-400 bg-slate-800' : 'text-slate-400'
+                className={`py-1.5 rounded-2xl flex flex-col items-center gap-0.5 text-[11px] font-bold ${
+                  active ? 'text-[#7A1E48] bg-[#FBEFF4]' : 'text-[#4A5650]'
                 }`}
               >
                 <Icon className="w-4 h-4" />
@@ -581,10 +576,10 @@ export default function App() {
 
         {/* Ask Customer Bottom Sheet */}
         {askModalOrder && (
-          <div className="fixed inset-0 z-50 bg-black/70 flex items-end justify-center">
-            <div className="bg-slate-900 border-t border-slate-700 w-full max-w-md rounded-t-3xl p-5 space-y-3">
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-end justify-center">
+            <div className="bg-white w-full max-w-md rounded-t-3xl p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-sm">Ask Table {askModalOrder.table_number}</h3>
+                <h3 className="font-display font-bold text-base">Ask Table {askModalOrder.table_number}</h3>
                 <button onClick={() => setAskModalOrder(null)}><X className="w-5 h-5" /></button>
               </div>
               <textarea
@@ -592,11 +587,11 @@ export default function App() {
                 value={clarifyText}
                 onChange={(e) => setClarifyText(e.target.value)}
                 placeholder="उदा. पाव ऐवजी भाकरी चालेल का?"
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs text-white"
+                className="w-full bg-[#F7F8F6] border border-[#C3CBC5] rounded-xl p-3 text-xs"
               />
               <button
                 onClick={sendClarification}
-                className="w-full py-3 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs"
+                className="w-full py-3 rounded-full bg-[#7A1E48] text-white font-bold text-xs"
               >
                 Send Question to Guest
               </button>

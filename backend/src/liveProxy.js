@@ -10,7 +10,7 @@ import {
 } from './services.js';
 import { broadcast } from './ws.js';
 
-// Instant in-memory snapshot cache so clicking "Start Order" connects in milliseconds without waiting on remote Postgres
+// Fast in-memory snapshot cache so voice sessions open instantaneously
 let cachedContext = null;
 let cacheRefreshing = null;
 
@@ -20,7 +20,7 @@ export async function refreshLiveCache() {
     try {
       const [menu, ordersRes, srRes, analytics] = await Promise.all([
         getFullMenuPayload(),
-        pool.query('SELECT * FROM orders ORDER BY created_at DESC LIMIT 20'),
+        pool.query('SELECT * FROM orders ORDER BY created_at DESC LIMIT 25'),
         pool.query('SELECT * FROM service_requests ORDER BY created_at DESC LIMIT 15'),
         computeQuickAnalytics(),
       ]);
@@ -41,7 +41,6 @@ export async function refreshLiveCache() {
 
 async function getFastContext() {
   if (cachedContext && Date.now() - cachedContext.updatedAt < 15000) {
-    // Trigger background refresh if >3s old without blocking connection
     if (Date.now() - cachedContext.updatedAt > 3000) {
       refreshLiveCache().catch(() => {});
     }
@@ -51,7 +50,6 @@ async function getFastContext() {
 }
 
 function getRoleConfig(role, { tableNumber, lang, menu, orders, serviceRequests, analytics }) {
-  // Clean compact menu without noisy brackets/numbers that models accidentally read aloud
   const menuSummary = menu.items
     .map(
       (i) =>
@@ -66,22 +64,26 @@ function getRoleConfig(role, { tableNumber, lang, menu, orders, serviceRequests,
   const langMap = { en: 'English', hi: 'Hindi', mr: 'Marathi' };
   const preferredLang = langMap[lang] || 'English, Hindi, or Marathi';
 
+  const commonRules = `
+LANGUAGE: Mirror whatever language the speaker uses (Marathi, Hindi, English, or Hinglish). Keep dish names natural.
+BREVITY: Speak 1–2 short sentences max. Stick strictly to the task with zero rambling.
+NEVER SPEAK IDS: NEVER say internal IDs, tool_ref strings, item numbers, or category codes aloud (never say "item no 4" or "dish-chai").`;
+
   if (role === 'customer') {
     const tableOrders = orders.filter((o) => Number(o.table_number) === Number(tableNumber));
     return {
       voiceName: 'Aoede',
-      systemInstruction: `You are "Rasa", a crisp, efficient AI waiter at "${menu.restaurant?.name || 'Rasa & Spice Kitchen'}" for Table ${tableNumber}.
-Speak in ${preferredLang} (or match the guest's language: English, Hindi, Marathi, Hinglish).
+      systemInstruction: `You are "Rasa", the warm voice waiter of "${menu.restaurant?.name || 'Rasa & Spice Kitchen'}" serving Table ${tableNumber}. Default language: ${preferredLang}.
+${commonRules}
 
-STRICT RULES:
-- NEVER speak internal references, IDs, item numbers, or stock numbers (NEVER say "item no 4", "dish-chai", or "cat-beverages"). Speak ONLY natural dish names and prices.
-- Be CONCISE and stick strictly to the task: 1 short natural sentence (under 15 words) when confirming actions. No small talk or reading out full menus unless asked.
-- Always trigger UI tools immediately as the guest speaks:
-  - Dish question -> open_dish_details
-  - Recommendations/budget/group -> show_recommendations (with exact dishes & total)
+BEHAVIOR:
+- When the session starts, greet the guest in 1 short warm sentence in ${preferredLang} and ask what they'd like.
+- Sync the phone screen with tools:
+  - Dish details -> open_dish_details
+  - Budget/group/taste suggestions -> show_recommendations
   - Compare -> compare_dishes
   - Category -> filter_category
-  - Order/add -> check stock; if stock < requested qty, state remaining count, call log_lost_demand, and suggest 2 alternatives (never silently substitute!). Otherwise call add_to_cart.
+  - Order/add -> verify live stock; if short, tell exact remaining count, call log_lost_demand, and offer 2 alternatives (never silently substitute!). Otherwise call add_to_cart.
   - Confirm/place order -> call place_order.
   - Water/plates/cutlery/waiter -> call request_service.
   - Order status -> call get_order_status.
@@ -91,7 +93,7 @@ MENU:
 ${menuSummary}
 
 CUSTOMIZATIONS: ${groupSummary}
-TABLE ${tableNumber} ACTIVE ORDERS: ${JSON.stringify(tableOrders.map((o) => ({ id: o.id, status: o.status, total: o.total })))}`,
+TABLE ${tableNumber} ORDERS: ${JSON.stringify(tableOrders.map((o) => ({ id: o.id, status: o.status, total: o.total })))}`,
       tools: [
         {
           functionDeclarations: [
@@ -209,9 +211,17 @@ TABLE ${tableNumber} ACTIVE ORDERS: ${JSON.stringify(tableOrders.map((o) => ({ i
   if (role === 'kitchen') {
     return {
       voiceName: 'Fenrir',
-      systemInstruction: `You are the Kitchen Voice Assistant for "${menu.restaurant?.name || 'Rasa & Spice Kitchen'}".
-Speak concisely in ${preferredLang} (or match Marathi/Hindi/English). Never speak internal IDs or item numbers. Confirm actions in under 10 words.
-Handle stock updates ("फक्त तीन मिसळ शिल्लक आहेत" -> update_dish_stock mode:'set', qty:3; "आणखी दहा मिसळ तयार झाल्या" -> mode:'add', qty:10), order status ("टेबल 5 तयार आहे" -> update_order_status), table lookup, and customer clarifications.
+      systemInstruction: `You are the hands-free Kitchen Voice Assistant for "${menu.restaurant?.name || 'Rasa & Spice Kitchen'}". Preferred language: ${preferredLang}.
+${commonRules}
+
+KITCHEN RULES:
+- "Only 3 Misal left / फक्त तीन मिसळ शिल्लक आहेत" -> absolute count -> update_dish_stock mode='set', quantity=3.
+- "10 more Misal ready / आणखी दहा मिसळ तयार झाल्या" -> add batch -> update_dish_stock mode='add', quantity=10.
+- "Misal sold out / संपली" -> update_dish_stock mode='sold_out'.
+- "Table 5 ready / टेबल ५ ची ऑर्डर तयार आहे" -> update_order_status.
+- "Pending orders? / काय बाकी आहे?" -> get_pending_orders.
+- "What's running low?" -> get_low_stock.
+- "Ask Table 4..." -> ask_customer_clarification.
 
 MENU:
 ${menuSummary}
@@ -220,6 +230,16 @@ SERVICE REQUESTS: ${JSON.stringify(serviceRequests.filter((s) => s.status !== 'c
       tools: [
         {
           functionDeclarations: [
+            {
+              name: 'get_pending_orders',
+              description: 'Get all active unserved orders oldest first.',
+              parameters: { type: 'OBJECT', properties: {} },
+            },
+            {
+              name: 'get_low_stock',
+              description: 'Get dishes that are sold out or running low (<=5 portions).',
+              parameters: { type: 'OBJECT', properties: {} },
+            },
             {
               name: 'update_dish_stock',
               description: 'Update remaining portions of a dish.',
@@ -273,8 +293,9 @@ SERVICE REQUESTS: ${JSON.stringify(serviceRequests.filter((s) => s.status !== 'c
 
   return {
     voiceName: 'Kore',
-    systemInstruction: `You are the Owner Voice ERP Assistant for "${menu.restaurant?.name || 'Rasa & Spice Kitchen'}".
-Speak concisely in ${preferredLang} (or match Marathi/Hindi/English). Never speak internal IDs. Answer business questions directly using real data and switch the owner view using tools.
+    systemInstruction: `You are the Owner Voice ERP Assistant for "${menu.restaurant?.name || 'Rasa & Spice Kitchen'}". Preferred language: ${preferredLang}.
+${commonRules}
+Answer sales, best-sellers, stockout, and lost-demand questions with real data and switch the screen to the relevant tab.
 
 SNAPSHOT: ${JSON.stringify(analytics)}
 MENU:
@@ -395,21 +416,10 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
       if (!dish) return { error: 'Dish not found' };
       const qty = Math.max(1, Number(args.quantity || 1));
       if (!dish.available || dish.stock < qty) {
-        return {
-          ok: false,
-          shortage: true,
-          name: dish.name,
-          requested_qty: qty,
-          available_stock: dish.stock,
-        };
+        return { ok: false, shortage: true, name: dish.name, requested_qty: qty, available_stock: dish.stock };
       }
-      // Track in server session cart too so place_order works seamlessly
       clientWs.sessionCart = clientWs.sessionCart || [];
-      clientWs.sessionCart.push({
-        dish_id: dish.id,
-        quantity: qty,
-        special_instructions: args.special_instructions || '',
-      });
+      clientWs.sessionCart.push({ dish_id: dish.id, quantity: qty, special_instructions: args.special_instructions || '' });
       sendUI('ADD_TO_CART', {
         dish_id: dish.id,
         quantity: qty,
@@ -462,9 +472,7 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
     if (name === 'log_lost_demand') {
       const dish = await findMenuItemFuzzy(args.dish_id);
       if (!dish) return { error: 'Dish not found' };
-      const alt = args.accepted_alternative_dish_id
-        ? await findMenuItemFuzzy(args.accepted_alternative_dish_id)
-        : null;
+      const alt = args.accepted_alternative_dish_id ? await findMenuItemFuzzy(args.accepted_alternative_dish_id) : null;
       await logLostDemand({
         dish_id: dish.id,
         dish_name: dish.name,
@@ -480,13 +488,15 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
     }
 
     if (name === 'get_order_status') {
-      const { rows } = await pool.query(
-        'SELECT * FROM orders WHERE table_number = $1 ORDER BY created_at DESC LIMIT 5',
-        [Number(tableNumber)]
-      );
+      const { rows } = await pool.query('SELECT * FROM orders WHERE table_number = $1 ORDER BY created_at DESC LIMIT 5', [
+        Number(tableNumber),
+      ]);
       const parsed = rows.map(parseOrder);
       sendUI('SHOW_ORDER_STATUS', { orders: parsed });
-      return { ok: true, orders: parsed.map((o) => ({ status: o.status, total: o.total, items: o.items.map((i) => `${i.quantity}x ${i.name}`) })) };
+      return {
+        ok: true,
+        orders: parsed.map((o) => ({ status: o.status, total: o.total, items: o.items.map((i) => `${i.quantity}x ${i.name}`) })),
+      };
     }
 
     if (name === 'request_service') {
@@ -508,6 +518,29 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
       return { ok: true };
     }
 
+    // Kitchen tools
+    if (name === 'get_pending_orders') {
+      const { rows } = await pool.query(
+        `SELECT * FROM orders WHERE status NOT IN ('served', 'cancelled') ORDER BY created_at ASC LIMIT 20`
+      );
+      const parsed = rows.map(parseOrder);
+      return {
+        ok: true,
+        count: parsed.length,
+        orders: parsed.map((o) => ({
+          table: o.table_number,
+          status: o.status,
+          items: o.items.map((i) => `${i.quantity}x ${i.name}${i.special_instructions ? ` (${i.special_instructions})` : ''}`),
+        })),
+      };
+    }
+
+    if (name === 'get_low_stock') {
+      const { rows } = await pool.query(`SELECT name, name_mr, stock FROM menu_items WHERE stock <= 5 ORDER BY stock ASC`);
+      sendUI('KITCHEN_TAB', { tab: 'stock' });
+      return { ok: true, low_stock: rows };
+    }
+
     if (name === 'update_dish_stock') {
       const dish = await findMenuItemFuzzy(args.dish_query);
       if (!dish) return { error: `Dish not found: ${args.dish_query}` };
@@ -527,10 +560,10 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
         [Number(args.table_number)]
       );
       if (rows.length === 0) return { error: `No active order for Table ${args.table_number}` };
-      const upd = await pool.query(
-        `UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
-        [args.status, rows[0].id]
-      );
+      const upd = await pool.query(`UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`, [
+        args.status,
+        rows[0].id,
+      ]);
       const parsed = parseOrder(upd.rows[0]);
       broadcast('ORDER_STATUS_UPDATED', parsed);
       refreshLiveCache().catch(() => {});
@@ -539,10 +572,9 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
     }
 
     if (name === 'get_table_order') {
-      const { rows } = await pool.query(
-        `SELECT * FROM orders WHERE table_number = $1 ORDER BY created_at DESC LIMIT 3`,
-        [Number(args.table_number)]
-      );
+      const { rows } = await pool.query(`SELECT * FROM orders WHERE table_number = $1 ORDER BY created_at DESC LIMIT 3`, [
+        Number(args.table_number),
+      ]);
       const parsed = rows.map(parseOrder);
       if (parsed[0]) sendUI('HIGHLIGHT_ORDER', { order_id: parsed[0].id });
       return { ok: true, orders: parsed.map((o) => ({ status: o.status, items: o.items.map((i) => `${i.quantity}x ${i.name}`) })) };
@@ -575,6 +607,7 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
       return { ok: true, completed_count: rows.length };
     }
 
+    // Owner tools
     if (name === 'get_business_analytics') {
       const stats = await computeQuickAnalytics();
       if (args.focus_view) sendUI('OWNER_NAVIGATE', { view: args.focus_view });
@@ -584,10 +617,10 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
     if (name === 'update_dish_price') {
       const dish = await findMenuItemFuzzy(args.dish_query);
       if (!dish) return { error: `Dish not found: ${args.dish_query}` };
-      const { rows } = await pool.query(
-        `UPDATE menu_items SET price = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
-        [Number(args.new_price), dish.id]
-      );
+      const { rows } = await pool.query(`UPDATE menu_items SET price = $1, updated_at = NOW() WHERE id = $2 RETURNING *`, [
+        Number(args.new_price),
+        dish.id,
+      ]);
       broadcast('MENU_UPDATED', rows[0]);
       refreshLiveCache().catch(() => {});
       sendUI('OWNER_NAVIGATE', { view: 'menu', highlight_dish_id: dish.id });
@@ -612,27 +645,31 @@ export async function handleLiveUpgrade(clientWs, url) {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
 
   if (!apiKey) {
-    clientWs.send(
-      JSON.stringify({
-        type: 'LIVE_ERROR',
-        message: 'GEMINI_API_KEY is missing in .env.',
-      })
-    );
+    clientWs.send(JSON.stringify({ type: 'LIVE_ERROR', message: 'GEMINI_API_KEY is missing in .env.' }));
     clientWs.close(1008, 'Missing GEMINI_API_KEY');
     return;
   }
 
+  // Try fast Gemini 3.8 Live first (if configured/supported), with instant fallback to 2.5 native audio
+  const primaryModel = (process.env.GEMINI_LIVE_MODEL || 'gemini-3.8-live').replace(/^models\//, '');
+  const fallbackModel = 'gemini-2.5-flash-native-audio-preview-12-2025';
+  const models = [primaryModel, fallbackModel].filter((m, i, a) => m && a.indexOf(m) === i);
+
   let geminiWs = null;
+  let ready = false;
+  let closed = false;
 
-  try {
-    // Open Gemini Live socket AND read fast cached context in parallel!
-    const model = process.env.GEMINI_LIVE_MODEL || 'models/gemini-2.5-flash-native-audio-preview-12-2025';
-    const endpoint = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(
-      apiKey
-    )}`;
+  const ctxPromise = getFastContext();
+  const endpoint = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(
+    apiKey
+  )}`;
 
-    const ctxPromise = getFastContext();
-    geminiWs = new WebSocket(endpoint);
+  const langMap = { en: 'English', hi: 'Hindi', mr: 'Marathi' };
+  const preferredLang = langMap[lang] || 'Marathi';
+
+  const connectModel = (idx) => {
+    const model = models[idx];
+    geminiWs = new WebSocket(endpoint, { handshakeTimeout: 10000 });
 
     geminiWs.on('open', async () => {
       const ctx = await ctxPromise;
@@ -645,38 +682,25 @@ export async function handleLiveUpgrade(clientWs, url) {
         analytics: ctx.analytics,
       });
 
-      const setupMsg = {
-        setup: {
-          model: model.startsWith('models/') ? model : `models/${model}`,
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            thinkingConfig: {
-              thinkingBudget: 0,
-            },
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName: config.voiceName,
+      geminiWs.send(
+        JSON.stringify({
+          setup: {
+            model: `models/${model}`,
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName: config.voiceName,
+                  },
                 },
               },
             },
+            systemInstruction: { parts: [{ text: config.systemInstruction }] },
+            tools: config.tools,
           },
-          realtimeInputConfig: {
-            automaticActivityDetection: {
-              disabled: false,
-              startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
-              endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
-              prefixPaddingMs: 150,
-              silenceDurationMs: 450,
-            },
-          },
-          systemInstruction: {
-            parts: [{ text: config.systemInstruction }],
-          },
-          tools: config.tools,
-        },
-      };
-      geminiWs.send(JSON.stringify(setupMsg));
+        })
+      );
     });
 
     geminiWs.on('message', async (raw) => {
@@ -684,8 +708,17 @@ export async function handleLiveUpgrade(clientWs, url) {
         const data = JSON.parse(raw.toString());
 
         if (data.setupComplete) {
+          ready = true;
           if (clientWs.readyState === WebSocket.OPEN) {
-            clientWs.send(JSON.stringify({ type: 'LIVE_READY', role, model }));
+            clientWs.send(JSON.stringify({ type: 'LIVE_READY', role, model: `models/${model}` }));
+          }
+          // Immediate greeting like a real waiter walking up to the table
+          if (role === 'customer' && geminiWs.readyState === WebSocket.OPEN) {
+            geminiWs.send(
+              JSON.stringify({
+                realtimeInput: { text: '(The guest just tapped Start Order. Greet them warmly in 1 short sentence.)' },
+              })
+            );
           }
           return;
         }
@@ -694,11 +727,7 @@ export async function handleLiveUpgrade(clientWs, url) {
           const responses = [];
           for (const fc of data.toolCall.functionCalls) {
             const output = await executeToolCall(fc, { role, tableNumber, lang, clientWs });
-            responses.push({
-              id: fc.id,
-              name: fc.name,
-              response: { output },
-            });
+            responses.push({ id: fc.id, name: fc.name, response: { output } });
           }
           if (geminiWs.readyState === WebSocket.OPEN) {
             geminiWs.send(JSON.stringify({ toolResponse: { functionResponses: responses } }));
@@ -714,13 +743,8 @@ export async function handleLiveUpgrade(clientWs, url) {
           if (sc.modelTurn?.parts) {
             for (const part of sc.modelTurn.parts) {
               if (part.inlineData?.data && clientWs.readyState === WebSocket.OPEN) {
-                clientWs.send(
-                  JSON.stringify({
-                    type: 'AUDIO_OUT',
-                    mimeType: part.inlineData.mimeType || 'audio/pcm;rate=24000',
-                    data: part.inlineData.data,
-                  })
-                );
+                // Stream raw binary 24 kHz PCM16 directly for minimal latency
+                clientWs.send(Buffer.from(part.inlineData.data, 'base64'), { binary: true });
               }
             }
           }
@@ -735,70 +759,63 @@ export async function handleLiveUpgrade(clientWs, url) {
       }
     });
 
-    geminiWs.on('error', (err) => {
-      if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify({ type: 'LIVE_ERROR', message: `Gemini Live socket error: ${err.message}` }));
+    geminiWs.on('close', (code, reasonBuf) => {
+      if (closed) return;
+      const reason = reasonBuf?.toString() || '';
+      if (!ready && idx + 1 < models.length) {
+        console.warn(`[live] ${model} closed before ready (${code} ${reason}); falling back to ${models[idx + 1]}`);
+        connectModel(idx + 1);
+        return;
       }
-    });
-
-    geminiWs.on('close', (code, reason) => {
       if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify({ type: 'LIVE_CLOSED', code, reason: reason?.toString() || 'Session closed' }));
+        if (!ready) {
+          clientWs.send(JSON.stringify({ type: 'LIVE_ERROR', message: `Voice setup failed (${code}: ${reason})` }));
+        }
+        clientWs.send(JSON.stringify({ type: 'LIVE_CLOSED', code, reason }));
         clientWs.close();
       }
     });
 
-    const langMap = { en: 'English', hi: 'Hindi', mr: 'Marathi' };
-    const preferredLang = langMap[lang] || 'Marathi';
-
-    clientWs.on('message', (msg) => {
-      if (!geminiWs || geminiWs.readyState !== WebSocket.OPEN) return;
-      try {
-        const parsed = JSON.parse(msg.toString());
-        if (parsed.type === 'audio' && parsed.data) {
-          geminiWs.send(
-            JSON.stringify({
-              realtimeInput: {
-                mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: parsed.data }],
-              },
-            })
-          );
-        } else if (parsed.type === 'text' && parsed.text) {
-          geminiWs.send(
-            JSON.stringify({
-              clientContent: {
-                turns: [{ role: 'user', parts: [{ text: parsed.text }] }],
-                turnComplete: true,
-              },
-            })
-          );
-        } else if (parsed.type === 'announce' && parsed.text) {
-          geminiWs.send(
-            JSON.stringify({
-              clientContent: {
-                turns: [
-                  {
-                    role: 'user',
-                    parts: [{ text: `Speak this incoming kitchen alert aloud in ${preferredLang} briefly: ${parsed.text}` }],
-                  },
-                ],
-                turnComplete: true,
-              },
-            })
-          );
-        } else if (parsed.type === 'cart_sync') {
-          clientWs.latestCart = parsed.cart || [];
-        }
-      } catch {}
+    geminiWs.on('error', (err) => {
+      if (!ready && idx + 1 < models.length) return;
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify({ type: 'LIVE_ERROR', message: `Gemini Live error: ${err.message}` }));
+      }
     });
+  };
 
-    clientWs.on('close', () => {
-      if (geminiWs && geminiWs.readyState === WebSocket.OPEN) geminiWs.close();
-    });
-  } catch (err) {
-    if (clientWs.readyState === WebSocket.OPEN) {
-      clientWs.send(JSON.stringify({ type: 'LIVE_ERROR', message: err.message }));
-      clientWs.close();
+  clientWs.on('message', (msg, isBinary) => {
+    if (!ready || !geminiWs || geminiWs.readyState !== WebSocket.OPEN) return;
+    if (isBinary) {
+      const buf = Buffer.isBuffer(msg) ? msg : Buffer.from(msg);
+      if (buf.length === 0 || buf.length > 64000) return;
+      geminiWs.send(
+        JSON.stringify({
+          realtimeInput: { audio: { data: buf.toString('base64'), mimeType: 'audio/pcm;rate=16000' } },
+        })
+      );
+      return;
     }
-  }
+    try {
+      const parsed = JSON.parse(msg.toString());
+      if (parsed.type === 'text' && parsed.text) {
+        geminiWs.send(JSON.stringify({ realtimeInput: { text: parsed.text } }));
+      } else if (parsed.type === 'announce' && parsed.text) {
+        geminiWs.send(
+          JSON.stringify({
+            realtimeInput: { text: `Speak this incoming kitchen alert aloud in ${preferredLang} briefly: ${parsed.text}` },
+          })
+        );
+      } else if (parsed.type === 'cart_sync') {
+        clientWs.latestCart = parsed.cart || [];
+      }
+    } catch {}
+  });
+
+  clientWs.on('close', () => {
+    closed = true;
+    if (geminiWs && geminiWs.readyState === WebSocket.OPEN) geminiWs.close();
+  });
+
+  connectModel(0);
 }
