@@ -22,6 +22,14 @@ app.use(express.json({ limit: '5mb' }));
 // Serve local food images reliably
 app.use('/images', express.static(path.resolve(__dirname, '../public/images')));
 
+// Lightweight zero-DB liveness endpoints (Render Health Check & UptimeRobot GET/HEAD keep-alive)
+const healthHandler = (_req, res) => {
+  res.status(200).json({ ok: true, service: 'rasavoice-backend', uptime_sec: Math.round(process.uptime()) });
+};
+app.get('/', healthHandler);
+app.get('/healthz', healthHandler);
+app.get('/ping', healthHandler);
+
 app.use('/api', router);
 
 app.use((err, _req, res, _next) => {
@@ -29,7 +37,7 @@ app.use((err, _req, res, _next) => {
   res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' });
 });
 
-const port = Number(process.env.BACKEND_PORT || 4000);
+const port = Number(process.env.PORT || process.env.BACKEND_PORT || 4000);
 const server = http.createServer(app);
 initWebSocket(server);
 
