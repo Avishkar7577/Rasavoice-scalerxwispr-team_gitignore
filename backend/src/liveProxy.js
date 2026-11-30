@@ -3,6 +3,10 @@ import { pool, parseOrder } from './db.js';
 import {
   getFullMenuPayload,
   findMenuItemFuzzy,
+  getTableCart,
+  saveTableCart,
+  addItemToTableCart,
+  removeDishFromTableCart,
   createOrderAtomic,
   updateDishStockAtomic,
   logLostDemand,
@@ -18,16 +22,18 @@ export async function refreshLiveCache() {
   if (cacheRefreshing) return cacheRefreshing;
   cacheRefreshing = (async () => {
     try {
-      const [menu, ordersRes, srRes, analytics] = await Promise.all([
+      const [menu, ordersRes, srRes, tablesRes, analytics] = await Promise.all([
         getFullMenuPayload(),
         pool.query('SELECT * FROM orders ORDER BY created_at DESC LIMIT 25'),
         pool.query('SELECT * FROM service_requests ORDER BY created_at DESC LIMIT 15'),
+        pool.query('SELECT * FROM tables ORDER BY table_number ASC'),
         computeQuickAnalytics(),
       ]);
       cachedContext = {
         menu,
         orders: ordersRes.rows.map(parseOrder),
         serviceRequests: srRes.rows,
+        tables: tablesRes.rows,
         analytics,
         updatedAt: Date.now(),
       };
@@ -49,7 +55,42 @@ async function getFastContext() {
   return refreshLiveCache();
 }
 
-function getRoleConfig(role, { tableNumber, lang, menu, orders, serviceRequests, analytics }) {
+async function getLiveCustomerTableState(tableNumber, clientSessionId = '') {
+  const tn = Number(tableNumber);
+  const [tableRes, cartState] = await Promise.all([
+    pool.query('SELECT * FROM tables WHERE table_number = $1', [tn]),
+    getTableCart(tn, clientSessionId),
+  ]);
+  const tbl = tableRes.rows[0];
+  const activeSid = tbl?.current_session_id || null;
+  const occupiedByOther = Boolean(activeSid && clientSessionId !== activeSid);
+
+  let activeOrder = null;
+  let paidAmount = 0;
+  if (activeSid && !occupiedByOther) {
+    const [ordRes, payRes] = await Promise.all([
+      pool.query(
+        `SELECT * FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled' ORDER BY created_at ASC LIMIT 1`,
+        [tn, activeSid]
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM(amount), 0)::float AS paid FROM payments WHERE table_number = $1 AND session_id = $2 AND status = 'paid'`,
+        [tn, activeSid]
+      ),
+    ]);
+    activeOrder = ordRes.rows[0] ? parseOrder(ordRes.rows[0]) : null;
+    paidAmount = Number(payRes.rows[0]?.paid || 0);
+  }
+
+  return {
+    occupiedByOther,
+    activeOrder,
+    cartItems: cartState.items || [],
+    paidAmount,
+  };
+}
+
+function getRoleConfig(role, { tableNumber, lang, menu, orders, serviceRequests, liveTableState, analytics }) {
   const menuSummary = menu.items
     .map(
       (i) =>
@@ -61,8 +102,17 @@ function getRoleConfig(role, { tableNumber, lang, menu, orders, serviceRequests,
     .map((g) => `${g.name}: ${g.options.map((o) => `${o.label}${o.price_delta ? ` (+₹${o.price_delta})` : ''}`).join(', ')}`)
     .join(' | ');
 
-  const langMap = { en: 'English', hi: 'Hindi', mr: 'Marathi' };
-  const preferredLang = langMap[lang] || 'English, Hindi, or Marathi';
+  const langMap = {
+    en: 'Indian English',
+    hi: 'Hindi',
+    mr: 'Marathi',
+    ta: 'Tamil',
+    te: 'Telugu',
+    bn: 'Bengali',
+    gu: 'Gujarati',
+    kn: 'Kannada',
+  };
+  const preferredLang = langMap[lang] || 'Indian English, Hindi, or Marathi';
 
   const commonRules = `
 LANGUAGE: Mirror whatever language the speaker uses (Marathi, Hindi, English, or Hinglish). Keep dish names natural.
@@ -70,17 +120,41 @@ BREVITY: Speak 1–2 short sentences max. Stick strictly to the task with zero r
 NEVER SPEAK IDS: NEVER say internal IDs, tool_ref strings, item numbers, or category codes aloud (never say "item no 4" or "dish-chai").`;
 
   if (role === 'customer') {
-    const tableOrders = orders.filter((o) => Number(o.table_number) === Number(tableNumber));
+    const st = liveTableState || { occupiedByOther: false, activeOrder: null, cartItems: [], paidAmount: 0 };
+    const orderedSummary = st.activeOrder
+      ? {
+          id: st.activeOrder.id,
+          status: st.activeOrder.status,
+          total: st.activeOrder.total,
+          items: st.activeOrder.items.map((i) => ({
+            name: i.name,
+            quantity: i.quantity,
+            special_instructions: i.special_instructions || '',
+          })),
+        }
+      : null;
+    const cartSummary = (st.cartItems || []).map((c) => ({
+      name: c.name,
+      quantity: c.quantity,
+      unit_price: c.unit_price,
+      special_instructions: c.special_instructions || '',
+    }));
+
     return {
       voiceName: 'Aoede',
       systemInstruction: `You are "Rasa", the warm voice waiter of "${menu.restaurant?.name || 'Rasa & Spice Kitchen'}" serving Table ${tableNumber}. Default language: ${preferredLang}.
 ${commonRules}
 
-BEHAVIOR:
-- When the session starts, greet the guest in 1 short warm sentence in ${preferredLang} and ask what they'd like.
+BEHAVIOR & SESSION CONTINUITY:
+- You are serving ONE continuous dining session at Table ${tableNumber}. Even if this mic was closed and reopened, NEVER forget the guest's ALREADY_ORDERED_IN_SESSION or CURRENT_CART_ITEMS shown below.
+- If SESSION_LOCKED_BY_OTHER is true, politely say Table ${tableNumber} currently has another guest's unpaid session and wait until it is paid; do not add or place orders.
+- If SESSION_LOCKED_BY_OTHER is false: allow the guest to keep adding as many dishes as they want throughout their meal until they pay the final bill. NEVER tell the guest to pay first before adding more items during their own active session.
+- If the guest asks for more items after already ordering, add them to the cart (add_to_cart) and when they confirm, call place_order — it automatically adds into their existing active order.
+- Only open the bill (open_bill) when the guest specifically asks for the bill / wants to pay.
+- VISUAL RECOMMENDATIONS ON EVERY QUERY (CRITICAL): Whenever the guest asks ANY question about the menu, dishes, veg/non-veg options, spicy/mild items, starters, drinks, desserts, prices, specials, or recommendations, ALWAYS call show_recommendations with 1 to 6 matching dish_ids and a short 1-sentence reason so the matching dishes appear on screen while you answer.
 - Sync the phone screen with tools:
   - Dish details -> open_dish_details
-  - Budget/group/taste suggestions -> show_recommendations
+  - Any food question / menu browsing / suggestions -> show_recommendations
   - Compare -> compare_dishes
   - Category -> filter_category
   - Order/add -> verify live stock; if short, tell exact remaining count, call log_lost_demand, and offer 2 alternatives (never silently substitute!). Otherwise call add_to_cart.
@@ -93,7 +167,9 @@ MENU:
 ${menuSummary}
 
 CUSTOMIZATIONS: ${groupSummary}
-TABLE ${tableNumber} ORDERS: ${JSON.stringify(tableOrders.map((o) => ({ id: o.id, status: o.status, total: o.total })))}`,
+SESSION_LOCKED_BY_OTHER: ${st.occupiedByOther}
+ALREADY_ORDERED_IN_SESSION: ${JSON.stringify(orderedSummary)}
+CURRENT_CART_ITEMS: ${JSON.stringify(cartSummary)}`,
       tools: [
         {
           functionDeclarations: [
@@ -391,8 +467,13 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
     }
 
     if (name === 'show_recommendations') {
-      sendUI('SHOW_RECOMMENDATIONS', { dish_ids: args.dish_ids || [], reason: args.reason || '' });
-      return { ok: true };
+      const resolvedIds = [];
+      for (const rawId of args.dish_ids || []) {
+        const d = await findMenuItemFuzzy(rawId);
+        if (d && !resolvedIds.includes(d.id)) resolvedIds.push(d.id);
+      }
+      sendUI('SHOW_RECOMMENDATIONS', { dish_ids: resolvedIds, reason: args.reason || '' });
+      return { ok: true, shown_count: resolvedIds.length };
     }
 
     if (name === 'compare_dishes') {
@@ -418,31 +499,60 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
       if (!dish.available || dish.stock < qty) {
         return { ok: false, shortage: true, name: dish.name, requested_qty: qty, available_stock: dish.stock };
       }
-      clientWs.sessionCart = clientWs.sessionCart || [];
-      clientWs.sessionCart.push({ dish_id: dish.id, quantity: qty, special_instructions: args.special_instructions || '' });
+
+      const newLine = {
+        line_id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        dish_id: dish.id,
+        name: dish.name,
+        name_hi: dish.name_hi,
+        name_mr: dish.name_mr,
+        image_url: dish.image_url,
+        quantity: qty,
+        base_price: dish.price,
+        unit_price: dish.price,
+        customizations: [],
+        special_instructions: args.special_instructions || '',
+      };
+
+      const persistedCart = await addItemToTableCart(Number(tableNumber), clientWs.clientSessionId || '', newLine);
+      clientWs.sessionCart = persistedCart;
+      clientWs.latestCart = persistedCart;
       sendUI('ADD_TO_CART', {
         dish_id: dish.id,
         quantity: qty,
         customization_labels: args.customization_labels || [],
         special_instructions: args.special_instructions || '',
       });
-      return { ok: true, added: dish.name, quantity: qty };
+      return {
+        ok: true,
+        added: dish.name,
+        quantity: qty,
+        current_cart: persistedCart.map((c) => `${c.quantity}x ${c.name}`),
+      };
     }
 
     if (name === 'remove_from_cart') {
       const dish = await findMenuItemFuzzy(args.dish_id);
       const idToRemove = dish ? dish.id : args.dish_id;
-      clientWs.sessionCart = (clientWs.sessionCart || []).filter((c) => c.dish_id !== idToRemove);
+      const persistedCart = await removeDishFromTableCart(Number(tableNumber), clientWs.clientSessionId || '', idToRemove);
+      clientWs.sessionCart = persistedCart;
+      clientWs.latestCart = persistedCart;
       sendUI('REMOVE_FROM_CART', { dish_id: idToRemove });
-      return { ok: true };
+      return { ok: true, current_cart: persistedCart.map((c) => `${c.quantity}x ${c.name}`) };
     }
 
     if (name === 'place_order') {
+      const cartState = await getTableCart(Number(tableNumber), clientWs.clientSessionId || '');
+      if (cartState.occupied_by_other) {
+        return { ok: false, occupied_by_other: true, error: `Table ${tableNumber} has another guest's unpaid session.` };
+      }
       const sourceItems =
-        Array.isArray(args.items) && args.items.length > 0
-          ? args.items
+        cartState.items?.length > 0
+          ? cartState.items
           : clientWs.latestCart?.length > 0
           ? clientWs.latestCart
+          : Array.isArray(args.items) && args.items.length > 0
+          ? args.items
           : clientWs.sessionCart || [];
 
       const resolvedItems = [];
@@ -459,14 +569,24 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
       }
       const order = await createOrderAtomic({
         table_number: Number(tableNumber),
+        client_session_id: clientWs.clientSessionId || '',
         customer_lang: lang || 'en',
         items: resolvedItems,
       });
+      if (!clientWs.clientSessionId && order.session_id) {
+        clientWs.clientSessionId = order.session_id;
+      }
       clientWs.sessionCart = [];
       clientWs.latestCart = [];
       refreshLiveCache().catch(() => {});
       sendUI('ORDER_PLACED', { order });
-      return { ok: true, total: order.total, status: order.status };
+      return {
+        ok: true,
+        merged_into_existing: Boolean(order.merged),
+        total: order.total,
+        status: order.status,
+        ordered_items: order.items.map((i) => `${i.quantity}x ${i.name}`),
+      };
     }
 
     if (name === 'log_lost_demand') {
@@ -488,10 +608,16 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
     }
 
     if (name === 'get_order_status') {
-      const { rows } = await pool.query('SELECT * FROM orders WHERE table_number = $1 ORDER BY created_at DESC LIMIT 5', [
-        Number(tableNumber),
-      ]);
-      const parsed = rows.map(parseOrder);
+      const tRes = await pool.query('SELECT current_session_id FROM tables WHERE table_number = $1', [Number(tableNumber)]);
+      const sid = tRes.rows[0]?.current_session_id;
+      const parsed = sid
+        ? (
+            await pool.query(
+              `SELECT * FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled' ORDER BY created_at DESC LIMIT 5`,
+              [Number(tableNumber), sid]
+            )
+          ).rows.map(parseOrder)
+        : [];
       sendUI('SHOW_ORDER_STATUS', { orders: parsed });
       return {
         ok: true,
@@ -515,7 +641,23 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
 
     if (name === 'open_bill') {
       sendUI('OPEN_BILL', { table_number: Number(tableNumber) });
-      return { ok: true };
+      const tRes = await pool.query('SELECT current_session_id FROM tables WHERE table_number = $1', [Number(tableNumber)]);
+      const sid = tRes.rows[0]?.current_session_id;
+      if (!sid) return { ok: true, has_bill: false };
+      const ordRes = await pool.query(
+        `SELECT status, total FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled'`,
+        [Number(tableNumber), sid]
+      );
+      const allServed = ordRes.rows.length > 0 && ordRes.rows.every((o) => o.status === 'served');
+      return {
+        ok: true,
+        has_bill: ordRes.rows.length > 0,
+        all_served: allServed,
+        order_status: ordRes.rows[0]?.status || 'none',
+        message: allServed
+          ? 'Bill is ready to pay via PhonePe or at the counter.'
+          : 'Your order is still being prepared in the kitchen. Payment opens once all items are served.',
+      };
     }
 
     // Kitchen tools
@@ -634,7 +776,12 @@ async function executeToolCall(fnCall, { tableNumber, lang, clientWs }) {
 
     return { error: `Unknown tool: ${name}` };
   } catch (err) {
-    return { error: err.message || 'Tool failed', shortages: err.shortages, alternatives: err.alternatives };
+    return {
+      error: err.message || 'Tool failed',
+      occupied_by_other: err.code === 'TABLE_OCCUPIED_BY_OTHER',
+      shortages: err.shortages,
+      alternatives: err.alternatives,
+    };
   }
 }
 
@@ -642,6 +789,8 @@ export async function handleLiveUpgrade(clientWs, url) {
   const role = url.searchParams.get('role') || 'customer';
   const tableNumber = Number(url.searchParams.get('table') || 4);
   const lang = url.searchParams.get('lang') || (role === 'kitchen' ? 'mr' : 'en');
+  const clientSessionId = url.searchParams.get('session_id') || '';
+  clientWs.clientSessionId = clientSessionId;
   const apiKey = process.env.GEMINI_API_KEY?.trim();
 
   if (!apiKey) {
@@ -660,11 +809,23 @@ export async function handleLiveUpgrade(clientWs, url) {
   let closed = false;
 
   const ctxPromise = getFastContext();
+  const tableStatePromise =
+    role === 'customer' ? getLiveCustomerTableState(tableNumber, clientSessionId) : Promise.resolve(null);
+  let liveTableState = null;
   const endpoint = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(
     apiKey
   )}`;
 
-  const langMap = { en: 'English', hi: 'Hindi', mr: 'Marathi' };
+  const langMap = {
+    en: 'Indian English',
+    hi: 'Hindi',
+    mr: 'Marathi',
+    ta: 'Tamil',
+    te: 'Telugu',
+    bn: 'Bengali',
+    gu: 'Gujarati',
+    kn: 'Kannada',
+  };
   const preferredLang = langMap[lang] || 'Marathi';
 
   const connectModel = (idx) => {
@@ -672,13 +833,15 @@ export async function handleLiveUpgrade(clientWs, url) {
     geminiWs = new WebSocket(endpoint, { handshakeTimeout: 10000 });
 
     geminiWs.on('open', async () => {
-      const ctx = await ctxPromise;
+      const [ctx, tblState] = await Promise.all([ctxPromise, tableStatePromise]);
+      liveTableState = tblState;
       const config = getRoleConfig(role, {
         tableNumber,
         lang,
         menu: ctx.menu,
         orders: ctx.orders,
         serviceRequests: ctx.serviceRequests,
+        liveTableState: tblState,
         analytics: ctx.analytics,
       });
 
@@ -712,13 +875,17 @@ export async function handleLiveUpgrade(clientWs, url) {
           if (clientWs.readyState === WebSocket.OPEN) {
             clientWs.send(JSON.stringify({ type: 'LIVE_READY', role, model: `models/${model}` }));
           }
-          // Immediate greeting like a real waiter walking up to the table
+          // Resume with full session context if cart or active order already exists
           if (role === 'customer' && geminiWs.readyState === WebSocket.OPEN) {
-            geminiWs.send(
-              JSON.stringify({
-                realtimeInput: { text: '(The guest just tapped Start Order. Greet them warmly in 1 short sentence.)' },
-              })
-            );
+            const ordItems = (liveTableState?.activeOrder?.items || []).map((i) => `${i.quantity} ${i.name}`).join(', ');
+            const cartItems = (liveTableState?.cartItems || []).map((c) => `${c.quantity} ${c.name}`).join(', ');
+            let promptText = '(The guest just tapped Start Order. Greet them warmly in 1 short sentence.)';
+            if (liveTableState?.occupiedByOther) {
+              promptText = `(Table ${tableNumber} is currently occupied by another guest whose bill is unpaid. Politely inform the speaker in 1 short sentence.)`;
+            } else if (ordItems || cartItems) {
+              promptText = `(The guest reopened voice in their ongoing Table ${tableNumber} session. Already ordered: ${ordItems || 'none'}. Currently in cart: ${cartItems || 'empty'}. Briefly welcome them back in 1 short sentence mentioning their current items/cart and ask what else to add.)`;
+            }
+            geminiWs.send(JSON.stringify({ realtimeInput: { text: promptText } }));
           }
           return;
         }
@@ -808,6 +975,9 @@ export async function handleLiveUpgrade(clientWs, url) {
         );
       } else if (parsed.type === 'cart_sync') {
         clientWs.latestCart = parsed.cart || [];
+        if (role === 'customer') {
+          saveTableCart(Number(tableNumber), clientWs.clientSessionId || '', clientWs.latestCart).catch(() => {});
+        }
       }
     } catch {}
   });

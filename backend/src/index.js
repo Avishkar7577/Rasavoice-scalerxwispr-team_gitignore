@@ -9,7 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 dotenv.config();
 
-import { initSchema } from './db.js';
+import { pool, initSchema } from './db.js';
 import { seedIfEmpty } from './seed.js';
 import { initWebSocket } from './ws.js';
 import { refreshLiveCache } from './liveProxy.js';
@@ -33,7 +33,20 @@ const port = Number(process.env.BACKEND_PORT || 4000);
 const server = http.createServer(app);
 initWebSocket(server);
 
+async function waitForDb(retries = 10, delayMs = 1500) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      await pool.query('SELECT 1');
+      return;
+    } catch (err) {
+      if (i === retries - 1) throw err;
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+}
+
 async function start() {
+  await waitForDb();
   await initSchema();
   await seedIfEmpty();
   // Pre-warm live voice cache so Start Order connects instantaneously

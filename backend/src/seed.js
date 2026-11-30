@@ -458,188 +458,21 @@ export async function seedIfEmpty() {
     );
   }
 
-  // 5. Physical Tables (1 to 8)
+  // 5. Physical Tables (1 to 8) — all start free with zero seeded orders
   const tableConfigs = [
     { num: 1, name: 'Window Booth 1', cap: 2, status: 'available', sid: null },
-    { num: 2, name: 'Courtyard Table 2', cap: 4, status: 'occupied', sid: 'sess-t2' },
+    { num: 2, name: 'Courtyard Table 2', cap: 4, status: 'available', sid: null },
     { num: 3, name: 'Family Corner 3', cap: 6, status: 'available', sid: null },
     { num: 4, name: 'Center Table 4', cap: 4, status: 'available', sid: null },
-    { num: 5, name: 'Patio Table 5', cap: 4, status: 'occupied', sid: 'sess-t5' },
+    { num: 5, name: 'Patio Table 5', cap: 4, status: 'available', sid: null },
     { num: 6, name: 'Garden Booth 6', cap: 6, status: 'available', sid: null },
-    { num: 7, name: 'Chef Counter 7', cap: 2, status: 'occupied', sid: 'sess-t7' },
+    { num: 7, name: 'Chef Counter 7', cap: 2, status: 'available', sid: null },
     { num: 8, name: 'Banquet Table 8', cap: 8, status: 'available', sid: null },
   ];
   for (const t of tableConfigs) {
     await pool.query(
       `INSERT INTO tables (table_number, name, capacity, status, current_session_id) VALUES ($1, $2, $3, $4, $5)`,
       [t.num, t.name, t.cap, t.status, t.sid]
-    );
-  }
-
-  // 6. Seed realistic active & historical orders
-  const oneHourAgo = new Date(Date.now() - 45 * 60 * 1000).toISOString();
-  const tenMinsAgo = new Date(Date.now() - 8 * 60 * 1000).toISOString();
-  const threeMinsAgo = new Date(Date.now() - 3 * 60 * 1000).toISOString();
-
-  const seedOrders = [
-    {
-      id: 'ORD-1001',
-      table_number: 2,
-      session_id: 'sess-t2',
-      customer_lang: 'en',
-      status: 'preparing',
-      items: [
-        {
-          line_id: 'l-1',
-          dish_id: 'dish-butter-chicken',
-          name: 'Old Delhi Butter Chicken',
-          name_hi: 'बटर चिकन',
-          name_mr: 'बटर चिकन',
-          quantity: 1,
-          base_price: 310,
-          unit_price: 310,
-          customizations: [{ group_id: 'cg-spice', group_name: 'Spice Level', option_id: 'sp-med', label: 'Medium Traditional', label_hi: 'मध्यम तीखा', label_mr: 'मध्यम तिखट', price_delta: 0 }],
-          special_instructions: 'Serve hot with butter',
-          special_instructions_mr: 'गरमागरम आणि बटर सोबत द्या',
-          special_instructions_hi: 'गरमागरम बटर के साथ दें',
-        },
-        {
-          line_id: 'l-2',
-          dish_id: 'dish-garlic-naan',
-          name: 'Butter Garlic Naan',
-          name_hi: 'बटर गार्लिक नान',
-          name_mr: 'बटर गार्लिक नान',
-          quantity: 3,
-          base_price: 65,
-          unit_price: 65,
-          customizations: [],
-          special_instructions: '',
-          special_instructions_mr: '',
-          special_instructions_hi: '',
-        },
-      ],
-      subtotal: 505,
-      gst_amount: 25.25,
-      total: 530.25,
-      created_at: tenMinsAgo,
-      updated_at: tenMinsAgo,
-    },
-    {
-      id: 'ORD-1002',
-      table_number: 5,
-      session_id: 'sess-t5',
-      customer_lang: 'hi',
-      status: 'pending',
-      items: [
-        {
-          line_id: 'l-3',
-          dish_id: 'dish-pav-bhaji',
-          name: 'Mumbai Butter Pav Bhaji',
-          name_hi: 'मुंबई बटर पाव भाजी',
-          name_mr: 'मुंबई बटर पाव भाजी',
-          quantity: 2,
-          base_price: 150,
-          unit_price: 165,
-          customizations: [
-            { group_id: 'cg-spice', group_name: 'Spice Level', option_id: 'sp-mild', label: 'Mild / Less Spicy', label_hi: 'कम तीखा', label_mr: 'कमी तिखट', price_delta: 0 },
-            { group_id: 'cg-misal-extras', group_name: 'Misal Add-ons', option_id: 'ex-butter', label: 'Amul Butter Pav', label_hi: 'बटर पाव', label_mr: 'बटर पाव', price_delta: 15 },
-          ],
-          special_instructions: 'Extra lemon slices',
-          special_instructions_mr: 'जास्त लिंबू द्या',
-          special_instructions_hi: 'एक्स्ट्रा नींबू दें',
-        },
-        {
-          line_id: 'l-4',
-          dish_id: 'dish-solkadhi',
-          name: 'Chilled Konkani Solkadhi',
-          name_hi: 'ठंडी कोंकणी सोलकढ़ी',
-          name_mr: 'थंडगार कोकणी सोलकढी',
-          quantity: 2,
-          base_price: 75,
-          unit_price: 75,
-          customizations: [],
-          special_instructions: '',
-          special_instructions_mr: '',
-          special_instructions_hi: '',
-        },
-      ],
-      subtotal: 480,
-      gst_amount: 24,
-      total: 504,
-      created_at: threeMinsAgo,
-      updated_at: threeMinsAgo,
-    },
-    {
-      id: 'ORD-1000',
-      table_number: 7,
-      session_id: 'sess-t7',
-      customer_lang: 'mr',
-      status: 'served',
-      items: [
-        {
-          line_id: 'l-5',
-          dish_id: 'dish-misal',
-          name: 'Puneri Misal Pav',
-          name_hi: 'पुणेरी मिसल पाव',
-          name_mr: 'पुणेरी मिसळ पाव',
-          quantity: 3,
-          base_price: 110,
-          unit_price: 110,
-          customizations: [],
-          special_instructions: 'One without onion',
-          special_instructions_mr: 'एक कांद्याशिवाय',
-          special_instructions_hi: 'एक बिना प्याज़',
-        },
-        {
-          line_id: 'l-6',
-          dish_id: 'dish-chai',
-          name: 'Adrak Elaichi Masala Chai',
-          name_hi: 'अदरक इलायची मसाला चाय',
-          name_mr: 'आलं वेलची मसाला चहा',
-          quantity: 3,
-          base_price: 40,
-          unit_price: 40,
-          customizations: [],
-          special_instructions: '',
-          special_instructions_mr: '',
-          special_instructions_hi: '',
-        },
-      ],
-      subtotal: 450,
-      gst_amount: 22.5,
-      total: 472.5,
-      created_at: oneHourAgo,
-      updated_at: oneHourAgo,
-    },
-  ];
-
-  for (const o of seedOrders) {
-    await pool.query(
-      `INSERT INTO orders (id, table_number, session_id, customer_lang, status, items_json, subtotal, gst_amount, total, created_at, updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11)`,
-      [o.id, o.table_number, o.session_id, o.customer_lang, o.status, JSON.stringify(o.items), o.subtotal, o.gst_amount, o.total, o.created_at, o.updated_at]
-    );
-  }
-
-  await pool.query(
-    `INSERT INTO payments (id, table_number, session_id, amount, method, split_mode, payer_label, items_covered_json, status, created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10)`,
-    ['PAY-9001', 7, 'sess-t7', 472.5, 'upi', 'full', 'Table 7 Guest', '[]', 'paid', oneHourAgo]
-  );
-
-  // 7. Seed Lost Demand Events
-  const lostEvents = [
-    ['LD-1', 'dish-misal', 'Puneri Misal Pav', 3, 6, 2, 4, 'insufficient_stock', 'dish-pav-bhaji', 'Mumbai Butter Pav Bhaji', 440, oneHourAgo],
-    ['LD-2', 'dish-misal', 'Puneri Misal Pav', 6, 5, 1, 4, 'insufficient_stock', null, null, 440, tenMinsAgo],
-    ['LD-3', 'dish-puran-poli', 'Ghee Puran Poli with Katachi Amti', 1, 4, 0, 4, 'sold_out', 'dish-mango-lassi', 'Ratnagiri Alphonso Mango Lassi', 520, oneHourAgo],
-  ];
-  for (const l of lostEvents) {
-    await pool.query(
-      `INSERT INTO lost_demand_events (
-        id, dish_id, dish_name, table_number, requested_qty, available_qty, unfulfilled_qty,
-        reason, accepted_alternative_dish_id, accepted_alternative_dish_name, estimated_lost_revenue, created_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      l
     );
   }
 }

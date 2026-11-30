@@ -1,15 +1,41 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: rasavoice-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-rasavoice}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-rasavoice}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: rasavoice-backend
-    env_file:
-      - .env
     environment:
-      BACKEND_PORT: 4000
+      BACKEND_PORT: ${BACKEND_PORT:-4000}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/rasavoice}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_LIVE_MODEL: ${GEMINI_LIVE_MODEL:-gemini-3.8-live}
+      GEMINI_TEXT_MODEL: ${GEMINI_TEXT_MODEL:-gemini-2.5-flash}
+      PHONEPE_ENV: ${PHONEPE_ENV:-sandbox}
+      PHONEPE_CLIENT_ID: ${PHONEPE_CLIENT_ID:-}
+      PHONEPE_CLIENT_SECRET: ${PHONEPE_CLIENT_SECRET:-}
+      PHONEPE_CLIENT_VERSION: ${PHONEPE_CLIENT_VERSION:-1}
+      VITE_CUSTOMER_URL: ${VITE_CUSTOMER_URL:-http://localhost:3000}
     ports:
       - "${BACKEND_PORT:-4000}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
 
   customer-app:
@@ -21,6 +47,7 @@ services:
         VITE_WS_URL: ${VITE_WS_URL:-ws://localhost:4000/ws}
     container_name: rasavoice-customer
     ports:
+      - "${APP_PORT:-3000}:80"
       - "${CUSTOMER_PORT:-3001}:80"
     depends_on:
       - backend
@@ -54,3 +81,5 @@ services:
       - backend
     restart: unless-stopped
 
+volumes:
+  pgdata:

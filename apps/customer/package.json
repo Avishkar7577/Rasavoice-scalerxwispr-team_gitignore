@@ -9,6 +9,7 @@
     "preview": "vite preview --port 3001 --host"
   },
   "dependencies": {
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -20,4 +21,3 @@
     "vite": "^6.1.0"
   }
 }
-

@@ -9,19 +9,28 @@ dotenv.config();
 
 const { Pool } = pg;
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) {
-  throw new Error('DATABASE_URL is required in .env');
-}
+const connectionString =
+  process.env.DATABASE_URL?.trim() || 'postgresql://postgres:postgres@localhost:5432/rasavoice';
 
-const isLocal = connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
+const isLocal =
+  connectionString.includes('localhost') ||
+  connectionString.includes('127.0.0.1') ||
+  connectionString.includes('@postgres:');
+const useSsl =
+  process.env.DATABASE_SSL === 'true' ||
+  (process.env.DATABASE_SSL !== 'false' && !isLocal);
 
 export const pool = new Pool({
   connectionString,
-  ssl: isLocal ? false : { rejectUnauthorized: false },
-  max: 15,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000,
+  ssl: useSsl ? { rejectUnauthorized: false } : false,
+  max: 8,
+  idleTimeoutMillis: 15000,
+  connectionTimeoutMillis: 20000,
+  keepAlive: true,
+});
+
+pool.on('error', (err) => {
+  console.warn('[PG Pool Idle Warning]', err.message);
 });
 
 export async function query(text, params = []) {
@@ -110,6 +119,13 @@ export async function initSchema() {
       current_session_id TEXT
     );
 
+    CREATE TABLE IF NOT EXISTS table_carts (
+      table_number INTEGER PRIMARY KEY,
+      session_id TEXT NOT NULL DEFAULT '',
+      items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
     CREATE TABLE IF NOT EXISTS orders (
       id TEXT PRIMARY KEY,
       table_number INTEGER NOT NULL,
@@ -158,13 +174,18 @@ export async function initSchema() {
       table_number INTEGER NOT NULL,
       session_id TEXT NOT NULL,
       amount DOUBLE PRECISION NOT NULL,
-      method TEXT NOT NULL DEFAULT 'upi',
+      method TEXT NOT NULL DEFAULT 'phonepe',
       split_mode TEXT NOT NULL DEFAULT 'full',
       payer_label TEXT NOT NULL DEFAULT 'Table Guest',
       items_covered_json JSONB NOT NULL DEFAULT '[]'::jsonb,
       status TEXT NOT NULL DEFAULT 'paid',
+      merchant_order_id TEXT NOT NULL DEFAULT '',
+      gateway_order_id TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS merchant_order_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE payments ADD COLUMN IF NOT EXISTS gateway_order_id TEXT NOT NULL DEFAULT '';
 
     CREATE TABLE IF NOT EXISTS lost_demand_events (
       id TEXT PRIMARY KEY,

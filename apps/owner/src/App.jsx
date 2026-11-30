@@ -24,11 +24,22 @@ import { useGeminiLive } from './hooks/useGeminiLive';
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000';
 const WS_URL = import.meta.env.VITE_WS_URL || 'ws://localhost:4000/ws';
 
+const VOICE_LANG_OPTIONS = [
+  { code: 'mr', label: 'मराठी (Marathi)' },
+  { code: 'hi', label: 'हिन्दी (Hindi)' },
+  { code: 'en', label: 'English (India)' },
+  { code: 'ta', label: 'தமிழ் (Tamil)' },
+  { code: 'te', label: 'తెలుగు (Telugu)' },
+  { code: 'bn', label: 'বাংলা (Bengali)' },
+  { code: 'gu', label: 'ગુજરાતી (Gujarati)' },
+  { code: 'kn', label: 'ಕನ್ನಡ (Kannada)' },
+];
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('overview');
   const [lang, setLang] = useState('mr');
   const [menuData, setMenuData] = useState({ restaurant: null, categories: [], items: [], customization_groups: [] });
-  const [analytics, setAnalytics] = useState({ summary: {}, dish_breakdown: [], lost_demand_events: [], recent_payments: [] });
+  const [analytics, setAnalytics] = useState({ summary: {}, dish_breakdown: [], lost_demand_events: [], pending_payments: [], recent_payments: [] });
   const [tables, setTables] = useState([]);
   const [orders, setOrders] = useState([]);
   const [highlightedDishId, setHighlightedDishId] = useState(null);
@@ -61,6 +72,7 @@ export default function App() {
   const [newTableNum, setNewTableNum] = useState('');
   const [newTableName, setNewTableName] = useState('');
   const [qrCards, setQrCards] = useState({});
+  const [voiceKeySet, setVoiceKeySet] = useState(true);
 
   const showToast = (msg) => {
     setToast(msg);
@@ -69,16 +81,21 @@ export default function App() {
 
   const fetchAll = useCallback(async () => {
     try {
-      const [mRes, aRes, tRes, oRes] = await Promise.all([
+      const [mRes, aRes, tRes, oRes, hRes] = await Promise.all([
         fetch(`${API_BASE}/api/menu`),
         fetch(`${API_BASE}/api/analytics`),
         fetch(`${API_BASE}/api/tables`),
         fetch(`${API_BASE}/api/orders`),
+        fetch(`${API_BASE}/api/health`),
       ]);
       if (mRes.ok) setMenuData(await mRes.json());
       if (aRes.ok) setAnalytics(await aRes.json());
       if (tRes.ok) setTables(await tRes.json());
       if (oRes.ok) setOrders(await oRes.json());
+      if (hRes.ok) {
+        const h = await hRes.json();
+        setVoiceKeySet(Boolean(h.gemini_live_configured));
+      }
     } catch {}
   }, []);
 
@@ -245,7 +262,25 @@ export default function App() {
     showToast(`Table ${tableNum} cleared`);
   };
 
+  const confirmCounterPayment = async (paymentId) => {
+    const res = await fetch(`${API_BASE}/api/payments/${paymentId}/confirm`, { method: 'POST' });
+    const data = await res.json();
+    if (res.ok) {
+      await fetchAll();
+      showToast(data.table_freed ? `Bill confirmed paid! Table ${data.payment.table_number} is now free.` : 'Payment confirmed!');
+    }
+  };
+
+  const rejectCounterPayment = async (paymentId) => {
+    const res = await fetch(`${API_BASE}/api/payments/${paymentId}/reject`, { method: 'POST' });
+    if (res.ok) {
+      await fetchAll();
+      showToast('Counter payment request declined.');
+    }
+  };
+
   const sum = analytics.summary || {};
+  const pendingCounterPayments = analytics.pending_payments || [];
   const isVoiceActive = live.status === 'listening' || live.status === 'speaking' || live.status === 'connecting';
 
   return (
@@ -273,23 +308,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex bg-white/10 rounded-full p-0.5">
-              {[
-                { code: 'mr', label: 'मरा' },
-                { code: 'hi', label: 'हिं' },
-                { code: 'en', label: 'EN' },
-              ].map((l) => (
-                <button
-                  key={l.code}
-                  onClick={() => setLang(l.code)}
-                  className={`px-2 py-1 rounded-full text-[11px] font-bold ${
-                    lang === l.code ? 'bg-[#E3A01B] text-[#1B2420]' : 'text-white/80'
-                  }`}
-                >
-                  {l.label}
-                </button>
+            <select
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
+              aria-label="Voice assistant language"
+              className="bg-white/15 border border-white/25 text-white rounded-full px-2.5 py-1 text-[11px] font-bold max-w-[135px]"
+            >
+              {VOICE_LANG_OPTIONS.map((l) => (
+                <option key={l.code} value={l.code} className="text-[#1B2420]">
+                  🎙 {l.label}
+                </option>
               ))}
-            </div>
+            </select>
             <button onClick={fetchAll} className="p-2 rounded-full bg-white/10 text-white">
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
@@ -311,6 +341,7 @@ export default function App() {
                   : 'Tap Mic to manage business'}
               </p>
               <p className="text-[11px] text-[#4A5650]">“आज किती विक्री?” • “मिसळ ९० रुपये करा”</p>
+              {!voiceKeySet && <p className="text-[10px] font-bold text-[#B87D0C]">GEMINI_API_KEY not set — dashboard & bills work without key</p>}
             </div>
 
             <div className="relative grid place-items-center h-20 w-20 shrink-0">
@@ -338,9 +369,58 @@ export default function App() {
           )}
         </section>
 
-        {/* TAB 1: PULSE */}
+        {/* TAB 1: PULSE (HOME) */}
         {activeTab === 'overview' && (
           <main className="px-4 pt-3 space-y-4">
+            <section
+              className={`rounded-2xl p-3.5 border space-y-2.5 ${
+                pendingCounterPayments.length > 0
+                  ? 'bg-[#FCEFC9] border-[#E3A01B]'
+                  : 'bg-white border-[#DDE2DE]'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-sm font-bold text-[#1B2420] flex items-center gap-1.5">
+                  <Receipt className="w-4 h-4 text-[#7A1E48]" />
+                  Pending Bills ({pendingCounterPayments.length})
+                </h2>
+                <button
+                  onClick={() => setActiveTab('bills')}
+                  className="text-[11px] font-bold text-[#7A1E48]"
+                >
+                  All Bills →
+                </button>
+              </div>
+              {pendingCounterPayments.length === 0 ? (
+                <p className="text-[11px] text-[#4A5650]">
+                  No pay-at-counter bills waiting right now. PhonePe payments settle automatically.
+                </p>
+              ) : (
+                pendingCounterPayments.map((p) => (
+                  <div key={p.id} className="bg-white rounded-xl p-3 border border-[#E3A01B]/40 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-bold">Table {p.table_number} • {p.payer_label}</p>
+                      <p className="text-[11px] text-[#7A1E48] font-extrabold">₹{Number(p.amount).toFixed(2)} • Pay at Counter</p>
+                    </div>
+                    <div className="flex gap-1.5 shrink-0">
+                      <button
+                        onClick={() => confirmCounterPayment(p.id)}
+                        className="px-3 py-1.5 rounded-full bg-[#2F6B4F] text-white text-[10px] font-bold"
+                      >
+                        Bill Paid
+                      </button>
+                      <button
+                        onClick={() => rejectCounterPayment(p.id)}
+                        className="px-2 py-1.5 rounded-full bg-[#EEF1EE] text-[#9E2A20] text-[10px] font-bold"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </section>
+
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-white rounded-2xl p-3.5 border border-[#DDE2DE]">
                 <span className="text-[10px] font-bold text-[#7D8A82] uppercase">Total Sales</span>
@@ -579,10 +659,63 @@ export default function App() {
           </main>
         )}
 
-        {/* TAB 5: ORDERS & PAYMENTS */}
-        {activeTab === 'orders' && (
+        {/* TAB 5: BILLS & ORDERS */}
+        {(activeTab === 'bills' || activeTab === 'orders') && (
           <main className="px-4 pt-3 space-y-3">
-            <h2 className="font-display text-sm font-bold">Recent Orders</h2>
+            <div
+              className={`rounded-2xl p-3.5 border space-y-2 ${
+                pendingCounterPayments.length > 0 ? 'bg-[#FCEFC9] border-[#E3A01B]' : 'bg-white border-[#DDE2DE]'
+              }`}
+            >
+              <h2 className="font-display text-sm font-bold text-[#1B2420]">
+                Pending Bills — Pay at Counter ({pendingCounterPayments.length})
+              </h2>
+              {pendingCounterPayments.length === 0 ? (
+                <p className="text-xs text-[#4A5650]">No pending counter bills right now.</p>
+              ) : (
+                pendingCounterPayments.map((p) => (
+                  <div key={p.id} className="bg-white rounded-xl p-3 border border-[#E3A01B]/40 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-bold">Table {p.table_number} • {p.payer_label}</p>
+                      <p className="text-[11px] text-[#7A1E48] font-extrabold">₹{Number(p.amount).toFixed(2)} • Pay at Counter</p>
+                    </div>
+                    <div className="flex gap-1.5 shrink-0">
+                      <button
+                        onClick={() => confirmCounterPayment(p.id)}
+                        className="px-3 py-1.5 rounded-full bg-[#2F6B4F] text-white text-[10px] font-bold"
+                      >
+                        Bill Paid & Free Table
+                      </button>
+                      <button
+                        onClick={() => rejectCounterPayment(p.id)}
+                        className="px-2 py-1.5 rounded-full bg-[#EEF1EE] text-[#9E2A20] text-[10px] font-bold"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <h2 className="font-display text-sm font-bold pt-1">Paid Bills</h2>
+            <div className="space-y-2">
+              {(analytics.recent_payments || []).length === 0 ? (
+                <p className="text-xs text-[#7D8A82]">No settled bills yet.</p>
+              ) : (
+                (analytics.recent_payments || []).map((p) => (
+                  <div key={p.id} className="bg-[#DDEEE4]/70 rounded-2xl border border-[#2F6B4F]/30 p-3 flex justify-between items-center text-xs">
+                    <div>
+                      <span className="font-bold">Table {p.table_number} • {p.payer_label}</span>
+                      <p className="text-[10px] text-[#4A5650]">{p.method.toUpperCase()} • {p.split_mode}</p>
+                    </div>
+                    <span className="font-extrabold text-[#245540]">₹{Number(p.amount).toFixed(2)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <h2 className="font-display text-sm font-bold pt-2">Recent Orders</h2>
             <div className="space-y-2">
               {orders.map((o) => (
                 <div key={o.id} className="bg-white rounded-2xl border border-[#DDE2DE] p-3 flex justify-between items-center text-xs">
@@ -597,19 +730,6 @@ export default function App() {
                 </div>
               ))}
             </div>
-
-            <h2 className="font-display text-sm font-bold pt-2">Payments</h2>
-            <div className="space-y-2">
-              {(analytics.recent_payments || []).map((p) => (
-                <div key={p.id} className="bg-[#DDEEE4]/70 rounded-2xl border border-[#2F6B4F]/30 p-3 flex justify-between items-center text-xs">
-                  <div>
-                    <span className="font-bold">Table {p.table_number} • {p.payer_label}</span>
-                    <p className="text-[10px] text-[#4A5650]">{p.method.toUpperCase()} • {p.split_mode}</p>
-                  </div>
-                  <span className="font-extrabold text-[#245540]">₹{Number(p.amount).toFixed(2)}</span>
-                </div>
-              ))}
-            </div>
           </main>
         )}
 
@@ -620,20 +740,25 @@ export default function App() {
             { id: 'lost-demand', label: 'Missed ₹', icon: TrendingDown },
             { id: 'menu', label: 'Menu', icon: UtensilsCrossed },
             { id: 'tables', label: 'Tables', icon: QrCode },
-            { id: 'orders', label: 'Orders', icon: Receipt },
+            { id: 'bills', label: 'Bills', icon: Receipt, badge: pendingCounterPayments.length },
           ].map((tab) => {
             const Icon = tab.icon;
-            const active = activeTab === tab.id;
+            const active = activeTab === tab.id || (tab.id === 'bills' && activeTab === 'orders');
             return (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-1.5 rounded-2xl flex flex-col items-center gap-0.5 text-[10px] font-bold ${
+                className={`relative py-1.5 rounded-2xl flex flex-col items-center gap-0.5 text-[10px] font-bold ${
                   active ? 'text-[#7A1E48] bg-[#FBEFF4]' : 'text-[#4A5650]'
                 }`}
               >
                 <Icon className="w-4 h-4" />
                 <span>{tab.label}</span>
+                {tab.badge > 0 && (
+                  <span className="absolute top-1 right-2 px-1.5 rounded-full bg-[#C2372B] text-white text-[9px] font-extrabold">
+                    {tab.badge}
+                  </span>
+                )}
               </button>
             );
           })}

@@ -2,15 +2,23 @@ import express from 'express';
 import multer from 'multer';
 import QRCode from 'qrcode';
 import { GoogleGenAI } from '@google/genai';
-import { pool, parseMenuItem, parseOrder } from './db.js';
+import { pool, withTransaction, parseMenuItem, parseOrder } from './db.js';
 import {
   getFullMenuPayload,
+  getTableCart,
+  saveTableCart,
   createOrderAtomic,
   updateDishStockAtomic,
   logLostDemand,
   translateTexts,
 } from './services.js';
 import { broadcast } from './ws.js';
+import {
+  phonepeConfigured,
+  isPhonePeSandbox,
+  createPhonePeCheckout,
+  getPhonePeOrderStatus,
+} from './phonepe.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -275,10 +283,50 @@ ${rawText ? `\nMenu text:\n${rawText}` : ''}`,
   }
 });
 
+// 2b. Persistent Server Table Cart
+router.get('/cart/:tableNumber', async (req, res, next) => {
+  try {
+    const clientSid = String(req.query.client_session_id || '');
+    res.json(await getTableCart(Number(req.params.tableNumber), clientSid));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/cart/:tableNumber', async (req, res, next) => {
+  try {
+    const items = await saveTableCart(
+      Number(req.params.tableNumber),
+      String(req.body.client_session_id || ''),
+      req.body.items || []
+    );
+    res.json({ ok: true, items });
+  } catch (err) {
+    if (err.status === 409) {
+      return res.status(409).json({ error: err.message, code: err.code });
+    }
+    next(err);
+  }
+});
+
 // 3. Orders & Clarifications
 router.get('/orders', async (req, res, next) => {
   try {
-    const { table_number, status } = req.query;
+    const { table_number, status, scope } = req.query;
+    if (table_number && scope !== 'history') {
+      const tn = Number(table_number);
+      const tRes = await pool.query('SELECT current_session_id FROM tables WHERE table_number = $1', [tn]);
+      const sid = tRes.rows[0]?.current_session_id;
+      if (!sid) {
+        return res.json([]);
+      }
+      const { rows } = await pool.query(
+        `SELECT * FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled' ORDER BY created_at DESC`,
+        [tn, sid]
+      );
+      return res.json(rows.map(parseOrder));
+    }
+
     let sql = 'SELECT * FROM orders';
     const conds = [];
     const params = [];
@@ -302,13 +350,20 @@ router.get('/orders', async (req, res, next) => {
 
 router.post('/orders', async (req, res, next) => {
   try {
-    const { table_number = 4, customer_lang = 'en', items = [] } = req.body;
-    const order = await createOrderAtomic({ table_number: Number(table_number), customer_lang, items });
+    const { table_number = 4, client_session_id = '', customer_lang = 'en', items = [] } = req.body;
+    const order = await createOrderAtomic({
+      table_number: Number(table_number),
+      client_session_id,
+      customer_lang,
+      items,
+    });
     res.status(201).json(order);
   } catch (err) {
     if (err.status === 409) {
       return res.status(409).json({
         error: err.message,
+        code: err.code || 'CONFLICT',
+        existing_order: err.existing_order || null,
         shortages: err.shortages,
         alternatives: err.alternatives,
       });
@@ -497,49 +552,87 @@ router.post('/tables/:tableNumber/reset', async (req, res, next) => {
       `UPDATE tables SET status = 'available', current_session_id = NULL WHERE table_number = $1 RETURNING *`,
       [tn]
     );
-    broadcast('TABLE_UPDATED', rows[0] || { table_number: tn });
+    await pool.query('DELETE FROM table_carts WHERE table_number = $1', [tn]);
+    broadcast('TABLE_UPDATED', { ...(rows[0] || { table_number: tn }), freed: true });
     res.json(rows[0] || { ok: true });
   } catch (err) {
     next(err);
   }
 });
 
-// 6. Billing & Split Payments
+// 6. Billing, Online Auto-Release & Pay-at-Counter Owner Approval
 router.get('/billing/:tableNumber', async (req, res, next) => {
   try {
     const tn = Number(req.params.tableNumber);
-    const [tableRes, ordersRes, paymentsRes, profileRes] = await Promise.all([
+    const [tableRes, profileRes] = await Promise.all([
       pool.query('SELECT * FROM tables WHERE table_number = $1', [tn]),
-      pool.query(`SELECT * FROM orders WHERE table_number = $1 AND status != 'cancelled' ORDER BY created_at ASC`, [tn]),
-      pool.query('SELECT * FROM payments WHERE table_number = $1 ORDER BY created_at DESC', [tn]),
       pool.query('SELECT * FROM restaurant_profile WHERE id = 1'),
     ]);
 
     const table = tableRes.rows[0];
-    const allOrders = ordersRes.rows.map(parseOrder);
-    // Filter to current session if active, else latest orders for table
-    const sessionId = table?.current_session_id;
-    const sessionOrders = sessionId ? allOrders.filter((o) => o.session_id === sessionId) : allOrders;
-    const sessionPayments = sessionId
-      ? paymentsRes.rows.filter((p) => p.session_id === sessionId)
-      : paymentsRes.rows;
+    const sessionId = table?.current_session_id || null;
+    const upiId = profileRes.rows[0]?.upi_id || 'rasaspice@okaxis';
+    const restName = profileRes.rows[0]?.name || 'Rasa & Spice Kitchen';
+
+    if (!sessionId) {
+      return res.json({
+        table_number: tn,
+        table_status: table?.status || 'available',
+        session_id: null,
+        orders: [],
+        payments: [],
+        pending_payments: [],
+        pending_owner_approval: false,
+        all_served: false,
+        order_statuses: [],
+        phonepe_enabled: phonepeConfigured(),
+        subtotal: 0,
+        gst_amount: 0,
+        grand_total: 0,
+        paid_amount: 0,
+        balance_due: 0,
+        upi_id: upiId,
+        upi_qr: null,
+      });
+    }
+
+    const [ordersRes, paymentsRes] = await Promise.all([
+      pool.query(
+        `SELECT * FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled' ORDER BY created_at ASC`,
+        [tn, sessionId]
+      ),
+      pool.query(
+        `SELECT * FROM payments WHERE table_number = $1 AND session_id = $2 ORDER BY created_at DESC`,
+        [tn, sessionId]
+      ),
+    ]);
+
+    const sessionOrders = ordersRes.rows.map(parseOrder);
+    const sessionPayments = paymentsRes.rows;
+    const confirmedPayments = sessionPayments.filter((p) => p.status === 'paid');
+    const pendingPayments = sessionPayments.filter((p) => p.status === 'pending_approval');
+    const allServed = sessionOrders.length > 0 && sessionOrders.every((o) => o.status === 'served');
 
     const subtotal = sessionOrders.reduce((s, o) => s + Number(o.subtotal || 0), 0);
     const gstAmount = sessionOrders.reduce((s, o) => s + Number(o.gst_amount || 0), 0);
     const grandTotal = Math.round((subtotal + gstAmount) * 100) / 100;
-    const paidAmount = sessionPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const paidAmount = confirmedPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
     const balanceDue = Math.max(0, Math.round((grandTotal - paidAmount) * 100) / 100);
 
-    const upiId = profileRes.rows[0]?.upi_id || 'rasaspice@okaxis';
-    const restName = profileRes.rows[0]?.name || 'Rasa & Spice Kitchen';
     const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(restName)}&am=${balanceDue}&cu=INR&tn=${encodeURIComponent(`Table ${tn} Bill`)}`;
     const upiQr = balanceDue > 0 ? await QRCode.toDataURL(upiUri, { width: 220, margin: 1 }) : null;
 
     res.json({
       table_number: tn,
-      session_id: sessionId || `sess-t${tn}`,
+      table_status: table?.status || 'occupied',
+      session_id: sessionId,
       orders: sessionOrders,
       payments: sessionPayments,
+      pending_payments: pendingPayments,
+      pending_owner_approval: pendingPayments.length > 0,
+      all_served: allServed,
+      order_statuses: sessionOrders.map((o) => o.status),
+      phonepe_enabled: phonepeConfigured(),
       subtotal: Math.round(subtotal * 100) / 100,
       gst_amount: Math.round(gstAmount * 100) / 100,
       grand_total: grandTotal,
@@ -553,22 +646,416 @@ router.get('/billing/:tableNumber', async (req, res, next) => {
   }
 });
 
+function assertAllOrdersServed(ordRows) {
+  if (!ordRows || ordRows.length === 0) {
+    const err = new Error('No active orders on this table.');
+    err.status = 400;
+    throw err;
+  }
+  const unserved = ordRows.find((o) => o.status !== 'served');
+  if (unserved) {
+    const err = new Error(
+      `Your order is currently ${unserved.status}. Please wait until all items are served before paying the bill.`
+    );
+    err.status = 409;
+    err.code = 'ORDER_NOT_SERVED';
+    throw err;
+  }
+}
+
+router.post('/billing/:tableNumber/phonepe/initiate', async (req, res, next) => {
+  try {
+    const tn = Number(req.params.tableNumber);
+    const { amount, split_mode = 'full', payer_label = 'Guest', items_covered = [], return_url } = req.body;
+    const payAmt = Math.round(Number(amount || 0) * 100) / 100;
+    if (!Number.isFinite(payAmt) || payAmt <= 0) {
+      return res.status(400).json({ error: 'Valid positive payment amount is required.' });
+    }
+    if (!phonepeConfigured() && !isPhonePeSandbox()) {
+      return res.status(400).json({ error: 'PhonePe credentials are not configured on the server.' });
+    }
+
+    const prep = await withTransaction(async (client) => {
+      const tableRes = await client.query('SELECT * FROM tables WHERE table_number = $1 FOR UPDATE', [tn]);
+      const table = tableRes.rows[0];
+      const sessionId = table?.current_session_id;
+      if (!sessionId) {
+        const err = new Error('No active unpaid order on this table.');
+        err.status = 400;
+        throw err;
+      }
+
+      const [ordRes, payRes] = await Promise.all([
+        client.query(
+          `SELECT id, status, total FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled'`,
+          [tn, sessionId]
+        ),
+        client.query(
+          `SELECT amount FROM payments WHERE table_number = $1 AND session_id = $2 AND status = 'paid'`,
+          [tn, sessionId]
+        ),
+      ]);
+
+      assertAllOrdersServed(ordRes.rows);
+
+      const grandTotal = Math.round(ordRes.rows.reduce((s, o) => s + Number(o.total || 0), 0) * 100) / 100;
+      const alreadyPaid = Math.round(payRes.rows.reduce((s, p) => s + Number(p.amount || 0), 0) * 100) / 100;
+      const balanceDue = Math.max(0, Math.round((grandTotal - alreadyPaid) * 100) / 100);
+      if (balanceDue <= 0) {
+        const err = new Error('Bill is already settled.');
+        err.status = 400;
+        throw err;
+      }
+
+      const finalAmount = Math.min(payAmt, balanceDue);
+      const payId = `PAY-${Date.now()}`;
+      const merchantOrderId = `PP-T${tn}-${Date.now()}`;
+
+      await client.query(
+        `INSERT INTO payments (id, table_number, session_id, amount, method, split_mode, payer_label, items_covered_json, status, merchant_order_id)
+         VALUES ($1,$2,$3,$4,'phonepe',$5,$6,$7::jsonb,'initiated',$8)`,
+        [payId, tn, sessionId, finalAmount, split_mode, payer_label, JSON.stringify(items_covered), merchantOrderId]
+      );
+
+      return { payId, merchantOrderId, finalAmount };
+    });
+
+    const baseCustomerUrl = (return_url || process.env.VITE_CUSTOMER_URL || 'http://localhost:3001').replace(/\/$/, '');
+    const sep = baseCustomerUrl.includes('?') ? '&' : '?';
+    const redirectUrl = `${baseCustomerUrl}${sep}table=${tn}&phonepe_txn=${encodeURIComponent(prep.merchantOrderId)}`;
+
+    if (!phonepeConfigured()) {
+      return res.status(201).json({
+        payment_id: prep.payId,
+        merchant_order_id: prep.merchantOrderId,
+        redirect_url: null,
+        amount: prep.finalAmount,
+        sandbox_mode: true,
+        key_not_set: true,
+        gateway_unavailable: true,
+        gateway_error: 'PhonePe credentials not set',
+      });
+    }
+
+    try {
+      const pgResp = await createPhonePeCheckout({
+        merchantOrderId: prep.merchantOrderId,
+        amountPaise: Math.round(prep.finalAmount * 100),
+        redirectUrl,
+        message: `Table ${tn} Bill Payment`,
+      });
+
+      await pool.query(`UPDATE payments SET gateway_order_id = $1 WHERE id = $2`, [pgResp.orderId || '', prep.payId]);
+
+      return res.status(201).json({
+        payment_id: prep.payId,
+        merchant_order_id: prep.merchantOrderId,
+        gateway_order_id: pgResp.orderId || '',
+        redirect_url: pgResp.redirectUrl,
+        amount: prep.finalAmount,
+        sandbox_mode: isPhonePeSandbox(),
+      });
+    } catch (pgErr) {
+      if (isPhonePeSandbox()) {
+        return res.status(201).json({
+          payment_id: prep.payId,
+          merchant_order_id: prep.merchantOrderId,
+          redirect_url: null,
+          amount: prep.finalAmount,
+          sandbox_mode: true,
+          gateway_unavailable: true,
+          gateway_error: pgErr.message,
+        });
+      }
+      throw pgErr;
+    }
+  } catch (err) {
+    if (err.code === 'ORDER_NOT_SERVED') {
+      return res.status(409).json({ error: err.message, code: err.code });
+    }
+    next(err);
+  }
+});
+
+async function resolvePhonePeRecord(tn, merchantOrderId, state) {
+  const outcome = await withTransaction(async (client) => {
+    const pRes = await client.query(`SELECT * FROM payments WHERE merchant_order_id = $1 FOR UPDATE`, [merchantOrderId]);
+    if (pRes.rows.length === 0) {
+      const err = new Error('Payment record not found');
+      err.status = 404;
+      throw err;
+    }
+    let payment = pRes.rows[0];
+    let tableFreed = false;
+
+    if (state === 'COMPLETED') {
+      if (payment.status !== 'paid') {
+        const upd = await client.query(`UPDATE payments SET status = 'paid' WHERE id = $1 RETURNING *`, [payment.id]);
+        payment = upd.rows[0];
+      }
+      const tableRes = await client.query('SELECT * FROM tables WHERE table_number = $1 FOR UPDATE', [tn]);
+      const table = tableRes.rows[0];
+      if (table && table.current_session_id === payment.session_id) {
+        const [ordRes, paidRes] = await Promise.all([
+          client.query(
+            `SELECT total FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled'`,
+            [tn, payment.session_id]
+          ),
+          client.query(
+            `SELECT amount FROM payments WHERE table_number = $1 AND session_id = $2 AND status = 'paid'`,
+            [tn, payment.session_id]
+          ),
+        ]);
+        const grandTotal = ordRes.rows.reduce((s, o) => s + Number(o.total || 0), 0);
+        const totalPaid = paidRes.rows.reduce((s, p) => s + Number(p.amount || 0), 0);
+        if (totalPaid >= grandTotal - 0.01) {
+          await client.query(`UPDATE tables SET status = 'available', current_session_id = NULL WHERE table_number = $1`, [tn]);
+          await client.query('DELETE FROM table_carts WHERE table_number = $1', [tn]);
+          tableFreed = true;
+        }
+      }
+    } else if (state === 'FAILED' && payment.status !== 'paid') {
+      const upd = await client.query(`UPDATE payments SET status = 'failed' WHERE id = $1 RETURNING *`, [payment.id]);
+      payment = upd.rows[0];
+    }
+
+    return { payment, tableFreed };
+  });
+
+  if (state === 'COMPLETED') {
+    broadcast('PAYMENT_CONFIRMED', outcome.payment);
+    broadcast('PAYMENT_RECORDED', outcome.payment);
+    if (outcome.tableFreed) {
+      broadcast('BILL_SETTLED', { table_number: tn, payment: outcome.payment });
+      broadcast('TABLE_UPDATED', { table_number: tn, status: 'available', freed: true });
+    }
+  }
+  return outcome;
+}
+
+router.post('/billing/:tableNumber/phonepe/verify', async (req, res, next) => {
+  try {
+    const tn = Number(req.params.tableNumber);
+    let merchantOrderId = String(req.body?.merchant_order_id || '').trim();
+    if (!merchantOrderId) {
+      const latest = await pool.query(
+        `SELECT merchant_order_id FROM payments WHERE table_number = $1 AND method = 'phonepe' AND merchant_order_id != '' ORDER BY created_at DESC LIMIT 1`,
+        [tn]
+      );
+      merchantOrderId = latest.rows[0]?.merchant_order_id || '';
+    }
+    if (!merchantOrderId) {
+      return res.status(404).json({ error: 'No PhonePe transaction found for this table.' });
+    }
+
+    const pgStatus = await getPhonePeOrderStatus(merchantOrderId);
+    const state = pgStatus.state || 'PENDING';
+    const outcome = await resolvePhonePeRecord(tn, merchantOrderId, state);
+
+    res.json({
+      ok: state === 'COMPLETED',
+      state,
+      paid: state === 'COMPLETED',
+      payment: outcome.payment,
+      table_freed: outcome.tableFreed,
+      sandbox_mode: isPhonePeSandbox(),
+    });
+  } catch (err) {
+    if (isPhonePeSandbox()) {
+      return res.json({
+        ok: false,
+        state: 'UNAVAILABLE',
+        paid: false,
+        table_freed: false,
+        sandbox_mode: true,
+        error: err.message,
+      });
+    }
+    next(err);
+  }
+});
+
+router.post('/billing/:tableNumber/phonepe/sandbox-complete', async (req, res, next) => {
+  try {
+    if (!isPhonePeSandbox()) {
+      return res.status(403).json({ error: 'Sandbox completion is disabled in production.' });
+    }
+    const tn = Number(req.params.tableNumber);
+    const merchantOrderId = String(req.body?.merchant_order_id || '').trim();
+    if (!merchantOrderId) {
+      return res.status(400).json({ error: 'merchant_order_id is required.' });
+    }
+    const outcome = await resolvePhonePeRecord(tn, merchantOrderId, 'COMPLETED');
+    res.json({
+      ok: true,
+      state: 'COMPLETED',
+      paid: true,
+      sandbox_simulated: true,
+      payment: outcome.payment,
+      table_freed: outcome.tableFreed,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/billing/:tableNumber/pay', async (req, res, next) => {
   try {
     const tn = Number(req.params.tableNumber);
-    const { amount, method = 'upi', split_mode = 'full', payer_label = 'Guest', items_covered = [] } = req.body;
-    const tableRes = await pool.query('SELECT * FROM tables WHERE table_number = $1', [tn]);
-    const sessionId = tableRes.rows[0]?.current_session_id || `sess-t${tn}`;
-    const payId = `PAY-${Date.now()}`;
+    const { amount, method = 'counter', split_mode = 'full', payer_label = 'Guest', items_covered = [] } = req.body;
+    const payAmt = Math.round(Number(amount || 0) * 100) / 100;
+    if (!Number.isFinite(payAmt) || payAmt <= 0) {
+      return res.status(400).json({ error: 'Valid positive payment amount is required.' });
+    }
 
+    const isOnline = method === 'online';
+    const result = await withTransaction(async (client) => {
+      const tableRes = await client.query('SELECT * FROM tables WHERE table_number = $1 FOR UPDATE', [tn]);
+      const table = tableRes.rows[0];
+      const sessionId = table?.current_session_id;
+      if (!sessionId) {
+        const err = new Error('No active unpaid order on this table.');
+        err.status = 400;
+        throw err;
+      }
+
+      const [ordRes, payRes] = await Promise.all([
+        client.query(
+          `SELECT id, status, total FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled'`,
+          [tn, sessionId]
+        ),
+        client.query(
+          `SELECT amount FROM payments WHERE table_number = $1 AND session_id = $2 AND status = 'paid'`,
+          [tn, sessionId]
+        ),
+      ]);
+
+      assertAllOrdersServed(ordRes.rows);
+
+      const grandTotal = Math.round(ordRes.rows.reduce((s, o) => s + Number(o.total || 0), 0) * 100) / 100;
+      const alreadyPaid = Math.round(payRes.rows.reduce((s, p) => s + Number(p.amount || 0), 0) * 100) / 100;
+      const balanceDue = Math.max(0, Math.round((grandTotal - alreadyPaid) * 100) / 100);
+      if (balanceDue <= 0) {
+        const err = new Error('Bill is already settled.');
+        err.status = 400;
+        throw err;
+      }
+
+      const finalAmount = Math.min(payAmt, balanceDue);
+      const payId = `PAY-${Date.now()}`;
+      const payStatus = isOnline ? 'paid' : 'pending_approval';
+
+      const { rows } = await client.query(
+        `INSERT INTO payments (id, table_number, session_id, amount, method, split_mode, payer_label, items_covered_json, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) RETURNING *`,
+        [payId, tn, sessionId, finalAmount, method, split_mode, payer_label, JSON.stringify(items_covered), payStatus]
+      );
+
+      let tableFreed = false;
+      let remaining = balanceDue;
+      if (isOnline) {
+        remaining = Math.max(0, Math.round((balanceDue - finalAmount) * 100) / 100);
+        if (remaining <= 0.01) {
+          await client.query(`UPDATE tables SET status = 'available', current_session_id = NULL WHERE table_number = $1`, [tn]);
+          await client.query('DELETE FROM table_carts WHERE table_number = $1', [tn]);
+          tableFreed = true;
+        }
+      }
+
+      return { payment: rows[0], tableFreed, remaining };
+    });
+
+    broadcast('PAYMENT_RECORDED', result.payment);
+    if (!isOnline) {
+      broadcast('PAYMENT_PENDING_APPROVAL', result.payment);
+    }
+    if (result.tableFreed) {
+      broadcast('BILL_SETTLED', { table_number: tn, payment: result.payment });
+      broadcast('TABLE_UPDATED', { table_number: tn, status: 'available', freed: true });
+    }
+
+    res.status(201).json({
+      ...result.payment,
+      table_freed: result.tableFreed,
+      balance_due: result.remaining,
+      pending_owner_approval: !isOnline,
+    });
+  } catch (err) {
+    if (err.code === 'ORDER_NOT_SERVED') {
+      return res.status(409).json({ error: err.message, code: err.code });
+    }
+    next(err);
+  }
+});
+
+router.post('/payments/:id/confirm', async (req, res, next) => {
+  try {
+    const result = await withTransaction(async (client) => {
+      const payRes = await client.query('SELECT * FROM payments WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (payRes.rows.length === 0) {
+        const err = new Error('Payment not found');
+        err.status = 404;
+        throw err;
+      }
+      const existing = payRes.rows[0];
+      if (existing.status === 'rejected') {
+        const err = new Error('Payment was already rejected');
+        err.status = 400;
+        throw err;
+      }
+
+      const updRes = await client.query(`UPDATE payments SET status = 'paid' WHERE id = $1 RETURNING *`, [req.params.id]);
+      const payment = updRes.rows[0];
+
+      const tn = Number(payment.table_number);
+      const tableRes = await client.query('SELECT * FROM tables WHERE table_number = $1 FOR UPDATE', [tn]);
+      const table = tableRes.rows[0];
+      let tableFreed = false;
+
+      if (table && table.current_session_id === payment.session_id) {
+        const [ordRes, paidRes] = await Promise.all([
+          client.query(
+            `SELECT total FROM orders WHERE table_number = $1 AND session_id = $2 AND status != 'cancelled'`,
+            [tn, payment.session_id]
+          ),
+          client.query(
+            `SELECT amount FROM payments WHERE table_number = $1 AND session_id = $2 AND status = 'paid'`,
+            [tn, payment.session_id]
+          ),
+        ]);
+        const grandTotal = ordRes.rows.reduce((s, o) => s + Number(o.total || 0), 0);
+        const totalPaid = paidRes.rows.reduce((s, p) => s + Number(p.amount || 0), 0);
+        if (totalPaid >= grandTotal - 0.01) {
+          await client.query(`UPDATE tables SET status = 'available', current_session_id = NULL WHERE table_number = $1`, [tn]);
+          await client.query('DELETE FROM table_carts WHERE table_number = $1', [tn]);
+          tableFreed = true;
+        }
+      }
+
+      return { payment, table_freed: tableFreed };
+    });
+
+    broadcast('PAYMENT_CONFIRMED', result.payment);
+    broadcast('PAYMENT_RECORDED', result.payment);
+    if (result.table_freed) {
+      broadcast('BILL_SETTLED', { table_number: result.payment.table_number, payment: result.payment });
+      broadcast('TABLE_UPDATED', { table_number: result.payment.table_number, status: 'available', freed: true });
+    }
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/payments/:id/reject', async (req, res, next) => {
+  try {
     const { rows } = await pool.query(
-      `INSERT INTO payments (id, table_number, session_id, amount, method, split_mode, payer_label, items_covered_json, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'paid') RETURNING *`,
-      [payId, tn, sessionId, Number(amount), method, split_mode, payer_label, JSON.stringify(items_covered)]
+      `UPDATE payments SET status = 'rejected' WHERE id = $1 AND status = 'pending_approval' RETURNING *`,
+      [req.params.id]
     );
-
+    if (rows.length === 0) return res.status(404).json({ error: 'Pending payment not found' });
     broadcast('PAYMENT_RECORDED', rows[0]);
-    res.status(201).json(rows[0]);
+    res.json({ ok: true, payment: rows[0] });
   } catch (err) {
     next(err);
   }
@@ -599,7 +1086,9 @@ router.get('/analytics', async (_req, res, next) => {
     const lostEvents = lostRes.rows;
 
     const totalRevenue = orders.reduce((s, o) => s + Number(o.total || 0), 0);
-    const collectedRevenue = paymentsRes.rows.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const paidPayments = paymentsRes.rows.filter((p) => p.status === 'paid');
+    const pendingPayments = paymentsRes.rows.filter((p) => p.status === 'pending_approval');
+    const collectedRevenue = paidPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
 
     // Per-dish sold vs lost demand aggregation
     const dishStatsMap = new Map();
@@ -665,7 +1154,8 @@ router.get('/analytics', async (_req, res, next) => {
       },
       dish_breakdown: dishBreakdown,
       lost_demand_events: lostEvents,
-      recent_payments: paymentsRes.rows.slice(0, 20),
+      pending_payments: pendingPayments,
+      recent_payments: paidPayments.slice(0, 20),
     });
   } catch (err) {
     next(err);

@@ -39,7 +39,7 @@ class RasaCapture extends AudioWorkletProcessor {
 registerProcessor('rasa-capture', RasaCapture);
 `;
 
-export function useGeminiLive({ role, tableNumber = 4, lang = 'en', onUiAction }) {
+export function useGeminiLive({ role, tableNumber = 4, lang = 'en', sessionId = '', onUiAction }) {
   const [status, setStatus] = useState('idle'); // idle | connecting | listening | speaking | error
   const [errorMsg, setErrorMsg] = useState('');
   const [micLevel, setMicLevel] = useState(0);
@@ -123,7 +123,9 @@ export function useGeminiLive({ role, tableNumber = 4, lang = 'en', onUiAction }
     setStatus('connecting');
 
     const liveUrl = WS_BASE.replace(/\/ws$/, '/ws/live');
-    const ws = new WebSocket(`${liveUrl}?role=${role}&table=${tableNumber}&lang=${lang}`);
+    const ws = new WebSocket(
+      `${liveUrl}?role=${role}&table=${tableNumber}&lang=${lang}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''}`
+    );
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
 
@@ -210,7 +212,7 @@ export function useGeminiLive({ role, tableNumber = 4, lang = 'en', onUiAction }
       readyRef.current = false;
       setStatus((prev) => (prev === 'error' ? 'error' : 'idle'));
     };
-  }, [flushPlayback, lang, playBinaryPcm24k, role, stop, tableNumber]);
+  }, [flushPlayback, lang, playBinaryPcm24k, role, sessionId, stop, tableNumber]);
 
   const sendText = useCallback((text) => {
     if (!text.trim()) return;

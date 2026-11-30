@@ -47,6 +47,7 @@ export default function App() {
   const [askModalOrder, setAskModalOrder] = useState(null);
   const [clarifyText, setClarifyText] = useState('');
   const [statusFilter, setStatusFilter] = useState('active');
+  const [voiceKeySet, setVoiceKeySet] = useState(true);
   const [, setClockTick] = useState(0);
 
   useEffect(() => {
@@ -56,11 +57,12 @@ export default function App() {
 
   const fetchAll = useCallback(async () => {
     try {
-      const [oRes, mRes, srRes, cRes] = await Promise.all([
+      const [oRes, mRes, srRes, cRes, hRes] = await Promise.all([
         fetch(`${API_BASE}/api/orders`),
         fetch(`${API_BASE}/api/menu`),
         fetch(`${API_BASE}/api/service-requests`),
         fetch(`${API_BASE}/api/clarifications`),
+        fetch(`${API_BASE}/api/health`),
       ]);
       if (oRes.ok) setOrders(await oRes.json());
       if (mRes.ok) {
@@ -69,6 +71,10 @@ export default function App() {
       }
       if (srRes.ok) setServiceRequests(await srRes.json());
       if (cRes.ok) setClarifications(await cRes.json());
+      if (hRes.ok) {
+        const h = await hRes.json();
+        setVoiceKeySet(Boolean(h.gemini_live_configured));
+      }
     } catch {}
   }, []);
 
@@ -108,37 +114,74 @@ export default function App() {
   );
 
   const buildOrderSpeechText = useCallback(
-    (order) => {
+    (order, forceLang = lang) => {
       const parts = (order.items || []).map((it) => {
-        const name = itemDisplayName(it);
+        const name =
+          forceLang === 'mr' && it.name_mr
+            ? it.name_mr
+            : forceLang === 'hi' && it.name_hi
+            ? it.name_hi
+            : it.name;
         const customs = (it.customizations || [])
-          .map((c) => (lang === 'mr' ? c.label_mr || c.label : lang === 'hi' ? c.label_hi || c.label : c.label))
+          .map((c) => (forceLang === 'mr' ? c.label_mr || c.label : forceLang === 'hi' ? c.label_hi || c.label : c.label))
           .join(', ');
         const instr =
-          lang === 'mr'
+          forceLang === 'mr'
             ? it.special_instructions_mr || it.special_instructions
-            : lang === 'hi'
+            : forceLang === 'hi'
             ? it.special_instructions_hi || it.special_instructions
             : it.special_instructions;
-        return `${it.quantity} ${name}${customs ? ` (${customs})` : ''}${instr ? `, ${instr}` : ''}`;
+        return `${it.quantity} ${name}${customs ? `, ${customs}` : ''}${instr ? `, ${instr}` : ''}`;
       });
-      if (lang === 'mr') return `नवीन ऑर्डर! टेबल ${order.table_number}: ${parts.join(', ')}`;
-      if (lang === 'hi') return `नया ऑर्डर! टेबल ${order.table_number}: ${parts.join(', ')}`;
-      return `New order for Table ${order.table_number}: ${parts.join(', ')}`;
+      if (forceLang === 'mr') return `नवीन ऑर्डर, टेबल ${order.table_number}, ${parts.join(', ')}`;
+      if (forceLang === 'hi') return `नया ऑर्डर, टेबल ${order.table_number}, ${parts.join(', ')}`;
+      return `New order for Table ${order.table_number}, ${parts.join(', ')}`;
     },
-    [itemDisplayName, lang]
+    [lang]
   );
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.getVoices();
+    const onVoices = () => window.speechSynthesis.getVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', onVoices);
+    return () => window.speechSynthesis.removeEventListener?.('voiceschanged', onVoices);
+  }, []);
+
   const speakOrderAnnouncement = useCallback(
-    (text) => {
+    (text, fallbackEnText = '') => {
       if (!ttsEnabled) return;
-      const sentToGemini = liveRef.current.announce(text);
+      const cleanText = String(text || '').replace(/[!?:;]+/g, ', ');
+      const sentToGemini = liveRef.current.announce(cleanText);
       if (!sentToGemini && typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(text);
-          const lcfg = LANG_OPTIONS.find((l) => l.code === lang);
-          utter.lang = lcfg?.speechCode || 'mr-IN';
+          const voices = window.speechSynthesis.getVoices() || [];
+          const findVoice = (prefix) =>
+            voices.find((v) => v.lang?.toLowerCase().startsWith(prefix)) || null;
+
+          let chosenVoice = findVoice(lang);
+          let speakStr = cleanText;
+          let utterLang = LANG_OPTIONS.find((l) => l.code === lang)?.speechCode || 'en-IN';
+
+          // Many OS/Chrome installs lack a standalone mr-IN system voice; use hi-IN Devanagari voice (or EN fallback) instead of reading punctuation
+          if (lang === 'mr' && !chosenVoice) {
+            const hiVoice = findVoice('hi');
+            if (hiVoice) {
+              chosenVoice = hiVoice;
+              utterLang = hiVoice.lang;
+            } else if (fallbackEnText) {
+              chosenVoice = findVoice('en-in') || findVoice('en');
+              utterLang = chosenVoice?.lang || 'en-IN';
+              speakStr = String(fallbackEnText).replace(/[!?:;]+/g, ', ');
+            }
+          } else if (chosenVoice) {
+            utterLang = chosenVoice.lang;
+          }
+
+          const utter = new SpeechSynthesisUtterance(speakStr);
+          if (chosenVoice) utter.voice = chosenVoice;
+          utter.lang = utterLang;
           utter.rate = 0.96;
           window.speechSynthesis.speak(utter);
         } catch {}
@@ -152,9 +195,13 @@ export default function App() {
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg.type === 'ORDER_CREATED') {
+        if (msg.type === 'ORDER_CREATED' || msg.type === 'ORDER_UPDATED') {
           fetchAll();
-          speakOrderAnnouncement(buildOrderSpeechText(msg.payload));
+          const speechPayload =
+            msg.type === 'ORDER_UPDATED' && Array.isArray(msg.payload?.newly_added_items)
+              ? { ...msg.payload, items: msg.payload.newly_added_items }
+              : msg.payload;
+          speakOrderAnnouncement(buildOrderSpeechText(speechPayload), buildOrderSpeechText(speechPayload, 'en'));
           setHighlightedOrderId(msg.payload?.id);
         } else if (
           msg.type === 'ORDER_STATUS_UPDATED' ||
@@ -169,11 +216,11 @@ export default function App() {
             const sr = msg.payload;
             const srText =
               lang === 'mr'
-                ? `टेबल ${sr.table_number}: ${sr.message_mr || sr.message}`
+                ? `टेबल ${sr.table_number}, ${sr.message_mr || sr.message}`
                 : lang === 'hi'
-                ? `टेबल ${sr.table_number}: ${sr.message_hi || sr.message}`
-                : `Table ${sr.table_number}: ${sr.message}`;
-            speakOrderAnnouncement(srText);
+                ? `टेबल ${sr.table_number}, ${sr.message_hi || sr.message}`
+                : `Table ${sr.table_number}, ${sr.message}`;
+            speakOrderAnnouncement(srText, `Table ${sr.table_number}, ${sr.message}`);
           }
         }
       } catch {}
@@ -291,6 +338,7 @@ export default function App() {
                   : 'Tap Mic for voice stock & KOT'}
               </p>
               <p className="text-[11px] text-[#4A5650]">“फक्त ३ मिसळ उरल्या” • “Table 5 ready”</p>
+              {!voiceKeySet && <p className="text-[10px] font-bold text-[#B87D0C]">GEMINI_API_KEY not set — tap controls active</p>}
             </div>
 
             <div className="relative grid place-items-center h-20 w-20 shrink-0">
@@ -367,7 +415,7 @@ export default function App() {
 
                       <div className="flex items-center gap-1.5">
                         <button
-                          onClick={() => speakOrderAnnouncement(buildOrderSpeechText(order))}
+                          onClick={() => speakOrderAnnouncement(buildOrderSpeechText(order), buildOrderSpeechText(order, 'en'))}
                           className="p-1.5 rounded-full bg-[#EEF1EE] text-[#7A1E48]"
                           title="Speak KOT aloud"
                         >
